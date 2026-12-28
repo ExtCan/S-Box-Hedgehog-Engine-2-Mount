@@ -6,11 +6,14 @@ namespace HedgehogEngine2;
 
 public abstract partial class He2Mount
 {
-	/// <summary>The bodies the game has for its playable character: prefab, title, model.</summary>
+	/// <summary>
+	/// The bodies the game has for its playable character: prefab, title, model. The menu shows the prefab's file name until it
+	/// has built it, so that has to tell him from the Shadow who only stands about.
+	/// </summary>
 	static readonly (string Name, string Title, string Model)[] playable =
 	[
-		("shadow", "Shadow", "character/shadow/chr_shadow"),
-		("movshadow", "Shadow (Movie Suit)", "dlc/dlcmov/character/movshadow/chr_movshadow"),
+		("play_as_shadow", "Shadow", "character/shadow/chr_shadow"),
+		("play_as_movie_shadow", "Movie Shadow", "dlc/dlcmov/character/movshadow/chr_movshadow"),
 	];
 
 	partial void RegisterCharacters( MountContext context )
@@ -21,7 +24,8 @@ public abstract partial class He2Mount
 			int cut = model.LastIndexOf( '/' );
 			if ( Library.Get( model[..cut] )?.Find( model[(cut + 1)..], "model" ) is null ) continue;
 			var loader = new CharacterPrefabLoader( title, model );
-			loader.Tags.Add( "character" );
+			// The spawn menu lists what a mount has by these tags: npc, weapon or item. Any other tag and nobody finds him.
+			loader.Tags.Add( "npc" );
 			context.Add( ResourceType.PrefabFile, $"entities/characters/{name}.prefab", loader );
 		}
 	}
@@ -57,7 +61,7 @@ sealed class CharacterPrefabLoader( string title, string character ) : ResourceL
 		catch ( Exception e ) { Log.Warning( $"{title}: his effects can't be read ahead: {e.Message}" ); }
 		await GameTask.MainThread();
 
-		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title ).WithMetadata( "Group", "Playable Characters" )
+		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", $"Play as {title}" ).WithMetadata( "Group", "Playable Characters" )
 			.WithMetadata( "PreviewModel", model.Name );
 		using ( builder.Scope() )
 		{

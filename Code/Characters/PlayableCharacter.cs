@@ -102,6 +102,7 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		if ( StageInfo.Of( Scene ) is not { } stage ) motion.ChaosGauge = rules.TimeStop.GaugeMax;
 		else Begin( stage );
 		(stood, appeared, aside) = (Stand.IsValid(), 0, false);
+		PassStand( true );
 		// Before his first step: what that tells the animation would be lost otherwise, and he'd run on in his standing pose.
 		FindBody();
 		Show();
@@ -123,9 +124,19 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		Controller.EyeAngles = way.EulerAngles.WithRoll( 0 );
 	}
 
+	/// <summary>
+	/// The one he was taken from stands right in front of him, in a stage where he starts running. While he is played he goes
+	/// through it, by the sandbox's own tag for things that only touch the world.
+	/// </summary>
+	void PassStand( bool through )
+	{
+		if ( Stand.IsValid() ) Stand.Tags.Set( "nocollide_props", through );
+	}
+
 	protected override void OnDisabled()
 	{
 		motion = null;
+		if ( !IsProxy ) PassStand( false );
 		FreeTime();
 		Silence();
 		ShowOthers();

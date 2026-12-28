@@ -38,8 +38,9 @@ folder is the usual way for a mount to be installed, but hasn't been tested with
 
 - The stages are maps, named as in the game's files: `maps/w01a11` and so on.
 - Models, sounds, stage objects, enemies and characters are in the spawn menu.
-- To play as Shadow, spawn him from "Playable Characters", walk up to him and press the use key. The keys for his moves, and
-  the one that gives you your own body back, are shown on the screen for the first few seconds.
+- To play as Shadow, open the spawn menu (hold Q), go to NPCs > Shadow Generations and click "Play as Shadow". Walk up to him
+  and press the use key (E). The keys for his moves, and the one that gives you your own body back, are shown on the screen for
+  the first few seconds. The entry called just "Shadow" is a character who stands about; you can't play as that one.
 
 ## How it is built
 
