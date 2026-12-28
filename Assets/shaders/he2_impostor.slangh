@@ -1,0 +1,85 @@
+// Far things that are only a picture: a square that faces the camera, showing the thing as seen from the nearest of the
+// directions it was photographed from. The directions spread evenly over the upper half of a ball, folded flat onto a grid.
+// Included inside the surface struct of hedgehog2.shader.
+//
+// ShapeA: pictures along each side of the sheet, half the square's size in metres. ShapeB: its middle, in half sizes.
+// Between the stages: Color and Uv23 hold where the model's X and Z axes point, Spot the camera and SpotUp the spot on the
+// square, both from the middle and in the model's own space (Y up, metres).
+
+	void ImpostorCorner( inout WorldVertexInput v, inout Varyings values )
+	{
+		float3 nObject = v.ObjectNormal, uObject = v.ObjectTangent.xyz, wObject = cross( nObject, uObject );
+		float3 w = cross( v.Normal, v.TangentU );
+		// Along the game's x, y and z, which are s&box's y, z and x.
+		float3 x = normalize( v.Normal * nObject.y + v.TangentU * uObject.y + w * wObject.y );
+		float3 y = normalize( v.Normal * nObject.z + v.TangentU * uObject.z + w * wObject.z );
+		float3 z = normalize( v.Normal * nObject.x + v.TangentU * uObject.x + w * wObject.x );
+		float reach = length( v.ObjectPosition );
+		float size = reach > 0.01 ? distance( v.Position, v.ObjectOrigin ) / reach : 1.0;
+		float metre = 39.3701 * size;
+
+		float3 middle = ShapeB.xyz * ShapeA.y;
+		float3 camera = ( v.Camera - v.ObjectOrigin ) / metre;
+		camera = float3( dot( camera, x ), dot( camera, y ), dot( camera, z ) ) - middle;
+		float3 towards = normalize( camera );
+		float3 right = normalize( float3( -towards.z, 0, towards.x ) + float3( 0.00001, 0, 0 ) );
+		float3 up = cross( right, towards );
+		float3 corner = ( right * ( v.Uv.x * 2.0 - 1.0 ) + up * ( v.Uv.y * 2.0 - 1.0 ) ) * ShapeA.y;
+
+		float3 p = ( middle + corner ) * metre;
+		v.Position = v.ObjectOrigin + x * p.x + y * p.y + z * p.z;
+		v.Normal = normalize( v.Camera - v.Position );
+		values.Color = float4( x, 1 );
+		values.Uv23 = float4( z, 1 );
+		values.Spot = camera;
+		values.SpotUp = corner;
+	}
+
+	/// Where the eye's ray meets the picture taken from grid point `cell`, on the whole sheet.
+	float2 OnPicture( float2 cell, float3 camera, float3 ray, out float3 from )
+	{
+		float2 g = cell / ( ShapeA.x - 1.0 ) * 2.0 - 1.0;
+		from = float3( g.x + g.y, 0, g.x - g.y ) * 0.5;
+		from.y = 1.0 - abs( from.x ) - abs( from.z );
+		from = normalize( from );
+		float3 across = normalize( float3( -from.z, 0, from.x ) + float3( 0.00001, 0, 0 ) );
+		float3 upward = cross( across, from );
+		float t = max( -dot( from, camera ) / dot( from, ray ), 0.0 );
+		float3 hit = camera + ray * t;
+		float2 uv = float2( dot( across, hit ), dot( upward, hit ) ) / ( 2.0 * ShapeA.y ) + 0.5;
+		return ( cell + clamp( uv, 0.004, 0.996 ) ) / ShapeA.x;
+	}
+
+	void Impostor( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float3 camera = i.Varyings.Spot;
+		float3 ray = normalize( i.Varyings.SpotUp - camera );
+		float3 towards = normalize( camera );
+		towards = normalize( float3( towards.x, max( towards.y, 0.001 ), towards.z ) );
+		towards /= abs( towards.x ) + abs( towards.y ) + abs( towards.z );
+		float2 grid = saturate( float2( towards.x + towards.z, towards.x - towards.z ) * 0.5 + 0.5 ) * ( ShapeA.x - 1.0 );
+
+		// The three nearest pictures: this grid point, the one diagonally on, and the corner on the side the eye is.
+		float2 cell = min( floor( grid ), ShapeA.x - 2.0 ), part = grid - cell;
+		float2 side = part.x > part.y ? float2( 1, 0 ) : float2( 0, 1 );
+		float2 cells[3] = { cell, cell + side, cell + 1.0 };
+		float3 weights = float3( 1.0 - max( part.x, part.y ), abs( part.x - part.y ), min( part.x, part.y ) );
+
+		float4 color = 0, packedNormal = 0, prm = 0;
+		for ( int k = 0; k < 3; k++ )
+		{
+			float3 from;
+			float2 uv = OnPicture( cells[k], camera, ray, from );
+			float2 dx = i.UvDdx / ShapeA.x, dy = i.UvDdy / ShapeA.x;
+			color += Color.SampleGrad( He2Clamp, uv, dx, dy ) * weights[k];
+			packedNormal += Normal.SampleGrad( He2Clamp, uv, dx, dy ) * weights[k];
+			if ( Switches.x > 0.5 ) prm += Prm.SampleGrad( He2Clamp, uv, dx, dy ) * weights[k];
+		}
+		if ( Switches.x < 0.5 ) prm = float4( PbrFactor.x * 4.0, PbrFactor.y, PbrFactor.z, 1.0 );
+
+		// The pictures' normals are the model's own.
+		float3 n = packedNormal.xyz * 2.0 - 1.0;
+		float3 x = normalize( i.Varyings.Color.xyz ), z = normalize( i.Varyings.Uv23.xyz ), y = cross( z, x );
+		float3 normal = normalize( x * n.x + y * n.y + z * n.z );
+		Finish( o, ToLinear( color.rgb ) * i.VertexTint.rgb, normal, prm, 0, color.a );
+	}

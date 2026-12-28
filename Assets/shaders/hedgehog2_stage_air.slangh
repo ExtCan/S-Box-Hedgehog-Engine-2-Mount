@@ -1,0 +1,61 @@
+// The air of a stage: fog and light scattered on the way to the eye, by the formulas of the game's lighting. The values are
+// set by Code/Environment/StagePicture.cs. Include it where Attribute works and call StageAir with a lit colour.
+#ifndef HEDGEHOG2_STAGE_AIR
+#define HEDGEHOG2_STAGE_AIR
+
+TextureCube g_tStageHaze < Attribute( "StageHaze" ); SrgbRead( false ); >;
+
+bool StageScatter < Attribute( "StageScatter" ); Default( 0 ); >;
+float3 StageSunDirection < Attribute( "StageSunDirection" ); >;
+float3 StageScatterColor < Attribute( "StageScatterColor" ); >;
+float3 StageRayleigh < Attribute( "StageRayleigh" ); >;
+float StageMie < Attribute( "StageMie" ); >;
+float StageMieFocus < Attribute( "StageMieFocus" ); >;
+float3 StageScatterRange < Attribute( "StageScatterRange" ); >;     // near, far (metres), strength of the depth
+float3 StageFogColor < Attribute( "StageFogColor" ); >;
+float2 StageFogSky < Attribute( "StageFogSky" ); >;                 // how much of the sky's colour, how blurred
+float3 StageDistanceFog < Attribute( "StageDistanceFog" ); >;       // near, far (metres), amount
+float4 StageHeightFog < Attribute( "StageHeightFog" ); >;           // lowest, highest, near, far (metres)
+float StageHeightFogAmount < Attribute( "StageHeightFogAmount" ); >;
+
+static const float Metre = 39.3701;
+
+// The game keeps its cubes for a world where y is up and x points left of forward.
+float3 GameCube( float3 direction ) { return float3( direction.y, direction.z, -direction.x ); }
+
+float3 StageAir( float3 color, float3 position )
+{
+	float3 look = position - g_vCameraPositionWs;
+	float distance = length( look );
+	look /= max( distance, 1e-4 );
+	distance /= Metre;
+	float ahead = dot( position - g_vCameraPositionWs, g_vCameraDirWs ) / Metre;
+
+	float3 light = 0;
+	if ( StageScatter )
+	{
+		float t = saturate( ( distance - StageScatterRange.x ) / max( StageScatterRange.y - StageScatterRange.x, 1e-3 ) ) * StageScatterRange.z;
+		float3 left = exp( -t * ( StageRayleigh + StageMie ) );
+		float toSun = dot( StageSunDirection, -look );
+		float lobe = ( 1 - StageMieFocus ) * ( 1 - StageMieFocus ) / pow( abs( 1 + StageMieFocus * StageMieFocus - 2 * StageMieFocus * toSun ) + 1e-6, 1.5 );
+		float3 scattered = ( StageRayleigh * 0.0596831 * ( 1 + toSun * toSun ) + StageMie * 0.0795775 * lobe ) / max( StageRayleigh + StageMie, 1e-6 );
+		light = scattered * StageScatterColor * ( 1 - left );
+		color *= left;
+	}
+
+	float fog = saturate( min( ahead - StageDistanceFog.x, ( StageDistanceFog.y - StageDistanceFog.x ) * StageDistanceFog.z ) / max( StageDistanceFog.y - StageDistanceFog.x, 1e-3 ) );
+	if ( StageDistanceFog.z <= 0 ) fog = 0;
+	float low = saturate( ( ahead - StageHeightFog.z ) / max( StageHeightFog.w - StageHeightFog.z, 1e-3 ) )
+		* ( 1 - saturate( ( position.z / Metre - StageHeightFog.x ) / max( StageHeightFog.y - StageHeightFog.x, 1e-3 ) ) ) * StageHeightFogAmount;
+	fog += ( 1 - fog ) * low;
+	if ( fog > 0 )
+	{
+		float3 haze = StageFogColor;
+		if ( StageFogSky.x > 0.001 ) haze = lerp( haze, g_tStageHaze.SampleLevel( g_sTrilinearClamp, GameCube( look ), sqrt( saturate( StageFogSky.y ) ) * 6 ).rgb, StageFogSky.x );
+		color = lerp( color + light, haze, fog );
+	}
+	else color += light;
+	return color;
+}
+
+#endif

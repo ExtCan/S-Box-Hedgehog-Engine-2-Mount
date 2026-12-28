@@ -1,0 +1,303 @@
+namespace HedgehogEngine2.Formats;
+
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Text;
+
+/// <summary>
+/// One entry of an ACB command list: <c>{ u16 code (BE), u8 size, u8 data[size] }</c>, data big-endian. Command lists
+/// hold per-node parameters (SequenceCommand, TrackCommand, SynthCommand tables) and track timelines (TrackEvent table).
+/// </summary>
+public readonly struct AcbCommand
+{
+	public readonly ushort Code;
+	readonly byte[] payload;
+
+	public AcbCommand( ushort code, byte[] payload )
+	{
+		Code = code;
+		this.payload = payload ?? Array.Empty<byte>();
+	}
+
+	public int Size => payload.Length;
+	public ReadOnlySpan<byte> Payload => payload;
+
+	public int U8( int at = 0 ) => at < payload.Length ? payload[at] : 0;
+	public int U16( int at = 0 ) => at + 2 <= payload.Length ? BinaryPrimitives.ReadUInt16BigEndian( payload.AsSpan( at ) ) : 0;
+	public int S16( int at = 0 ) => at + 2 <= payload.Length ? BinaryPrimitives.ReadInt16BigEndian( payload.AsSpan( at ) ) : 0;
+	public uint U32( int at = 0 ) => at + 4 <= payload.Length ? BinaryPrimitives.ReadUInt32BigEndian( payload.AsSpan( at ) ) : 0;
+	public float F32( int at = 0 ) => at + 4 <= payload.Length ? BitConverter.UInt32BitsToSingle( BinaryPrimitives.ReadUInt32BigEndian( payload.AsSpan( at ) ) ) : 0;
+
+	public override string ToString()
+	{
+		var sb = new StringBuilder();
+		sb.Append( Code ).Append( ':' );
+		foreach ( byte b in payload ) sb.Append( b.ToString( "x2" ) );
+		return sb.ToString();
+	}
+
+	/// <summary>Parses a whole command blob (to its end, as vgmstream and acb.py do; a list's terminator is code 0 with size 0).</summary>
+	public static AcbCommand[] ParseList( ReadOnlySpan<byte> blob )
+	{
+		if ( blob.Length < 3 ) return Array.Empty<AcbCommand>();
+		var list = new List<AcbCommand>();
+		int p = 0;
+		while ( p + 3 <= blob.Length )
+		{
+			ushort code = BinaryPrimitives.ReadUInt16BigEndian( blob[p..] );
+			int size = blob[p + 2];
+			if ( p + 3 + size > blob.Length ) break; // a truncated entry ends the list
+			list.Add( new AcbCommand( code, blob.Slice( p + 3, size ).ToArray() ) );
+			p += 3 + size;
+		}
+		return list.ToArray();
+	}
+
+	public static string Format( IReadOnlyList<AcbCommand> list )
+	{
+		var sb = new StringBuilder();
+		foreach ( var c in list )
+		{
+			if ( sb.Length > 0 ) sb.Append( ' ' );
+			sb.Append( c.ToString() );
+		}
+		return sb.ToString();
+	}
+}
+
+/// <summary>
+/// Command codes this reader interprets. Names from vgmstream / XV2 ACE where known; status per notes/audio.md section 8
+/// ([X] = read from the game's own CRI runtime, the command reader at 0x140afcf90).
+/// </summary>
+public static class AcbCommandCode
+{
+	// Parameters (Sequence / Track / Synth command lists).
+	public const int Pitch = 5;              // s16 cents, additive along the path [D]
+	public const int PitchRandom = 8;        // u16 cents, random offset of up to this much either way [X]
+	public const int PanAngle = 11;          // s16, 0.1 degree [D]
+	public const int Mute = 33;              // u8 [X]
+	public const int EnvelopeAttack = 36;    // u16 ms, u16 curve [U]
+	public const int EnvelopeHold = 37;      // u32 ms [U]
+	public const int EnvelopeDecay = 38;     // u16 ms, u16 curve [U]
+	public const int EnvelopeSustain = 39;   // u16 level / 10000 [U]
+	public const int EnvelopeRelease = 40;   // u16 ms, u16 curve [V vs CSB eg_rel]
+	public const int PlayChance = 43;        // u8 percent: the sequence only plays this often (50 on Shadow's action voices) [X]
+	public const int PitchWithRandom = 60;   // s16 cents, u16 random range cents (equivalent to 5 + 8) [X]
+	public const int Category = 65;          // u32 ACF category id [V]
+	public const int MinDistance = 68;       // f32 [X]
+	public const int MaxDistance = 69;       // f32 [X]
+	public const int PanType = 70;           // u8: 0 pan3D, 1 3D positioning, 2 auto [U]
+	public const int CueLimit = 79;          // u16 count, u16 limit group of the sheet, u8 kind: at most count plays of the group at once [X]
+	public const int ComboTime = 94;         // u32 ms, then 10 zero bytes: only on the one combo-sequential sequence (sd_multi_lock, 1000) [U]
+	public const int BusSend = 111;          // u16 StringValue index, u16 level / 10000 [V]
+	public const int MaxPitchHint = 121;     // s16 cents: precomputed maximum pitch; never applied [D]
+	public const int Volume = 146;           // f32 linear [X]
+	public const int VolumeWithRandom = 148; // f32 volume, f32 random range either way [X]
+
+	// Timeline (TrackEvent command lists).
+	public const int End = 0;
+	public const int StartOffset = 997;      // u32 ms the track's timeline starts at, u16 [D: _enm_mecha_foot Length]
+	public const int LoopEnd = 1199;         // u16 loop id, ... jump back to the matching 1201 [D]
+	public const int LoopStart = 1201;       // u16 loop id, u16 count (0xFFFF = infinite) [D]
+	public const int NoteOff = 1000;         // stop the track's voices (vgmstream name; unused in SxSG)
+	public const int NoteOn = 2000;          // u16 kind (2 synth, 3 sequence), u16 index [V]
+	public const int Wait = 2001;            // u32 ms [D]
+	public const int NoteOnWithNo = 2003;    // u16 kind, u16 index, ... (vgmstream name; unused in SxSG)
+	public const int NoteOnWithDuration = 2004; // u16 kind, u16 index, u32 ms (vgmstream name; unused in SxSG)
+	public const int WaitDetail = 2005;      // u16 after every 2001 (0/150/190); does not count in Cue.Length [U]
+	public const int TrackEnd = 4000;        // stops the voices this track started [D: _enm_mecha_foot Length]
+}
+
+/// <summary>An ACB bus send (command 111): a DSP bus of the ACF (by name) and a level in 0..1.</summary>
+public sealed class AcbBusSend
+{
+	/// <summary>Row of the sheet's StringValueTable naming the bus.</summary>
+	public int StringIndex { get; }
+
+	/// <summary>Bus name (<c>MasterOut</c>, <c>BUS1</c>..<c>BUS7</c> in SxSG), or null if the index has no string.</summary>
+	public string Bus { get; }
+
+	public float Level { get; }
+
+	public AcbBusSend( int stringIndex, string bus, float level )
+	{
+		StringIndex = stringIndex;
+		Bus = bus;
+		Level = level;
+	}
+
+	public override string ToString() => $"{Bus ?? "#" + StringIndex}={Level:0.###}";
+}
+
+/// <summary>
+/// Envelope (commands 36..40), times in milliseconds. Null members were not set at that level. The release is what
+/// a stop fades over; the attack is a fade-in. Curve ids are stored as found (100 everywhere in SxSG, probably linear).
+/// </summary>
+public sealed class AcbEnvelope
+{
+	public int? AttackMs { get; internal set; }
+	public int? AttackCurve { get; internal set; }
+	public int? HoldMs { get; internal set; }
+	public int? DecayMs { get; internal set; }
+	public int? DecayCurve { get; internal set; }
+	public float? SustainLevel { get; internal set; }
+	public int? ReleaseMs { get; internal set; }
+	public int? ReleaseCurve { get; internal set; }
+
+	/// <summary>How long after the start the gain stops changing.</summary>
+	public int SettleMs => (AttackMs ?? 0) + (SustainLevel is null or 1 ? 0 : (HoldMs ?? 0) + (DecayMs ?? 0));
+
+	/// <summary>Gain this long after the start: up over the attack, held, then down to the sustain level over the decay (straight lines).</summary>
+	public float GainAt( double ms )
+	{
+		double attack = AttackMs ?? 0, hold = HoldMs ?? 0, decay = DecayMs ?? 0;
+		float sustain = SustainLevel ?? 1;
+		if ( ms < attack ) return (float)(ms / attack);
+		ms -= attack + hold;
+		if ( ms <= 0 || sustain == 1 ) return 1;
+		return ms >= decay ? sustain : 1 - (1 - sustain) * (float)(ms / decay);
+	}
+
+	/// <summary>Stage by stage, the inner level's value where it has one, else the outer one.</summary>
+	public static AcbEnvelope Merge( AcbEnvelope outer, AcbEnvelope inner )
+	{
+		if ( outer == null ) return inner;
+		if ( inner == null ) return outer;
+		return new AcbEnvelope
+		{
+			AttackMs = inner.AttackMs ?? outer.AttackMs,
+			AttackCurve = inner.AttackCurve ?? outer.AttackCurve,
+			HoldMs = inner.HoldMs ?? outer.HoldMs,
+			DecayMs = inner.DecayMs ?? outer.DecayMs,
+			DecayCurve = inner.DecayCurve ?? outer.DecayCurve,
+			SustainLevel = inner.SustainLevel ?? outer.SustainLevel,
+			ReleaseMs = inner.ReleaseMs ?? outer.ReleaseMs,
+			ReleaseCurve = inner.ReleaseCurve ?? outer.ReleaseCurve,
+		};
+	}
+
+	public override string ToString()
+	{
+		var parts = new List<string>();
+		if ( AttackMs != null ) parts.Add( $"attack {AttackMs} ms" );
+		if ( HoldMs != null ) parts.Add( $"hold {HoldMs} ms" );
+		if ( DecayMs != null ) parts.Add( $"decay {DecayMs} ms" );
+		if ( SustainLevel != null ) parts.Add( $"sustain {SustainLevel:0.###}" );
+		if ( ReleaseMs != null ) parts.Add( $"release {ReleaseMs} ms" );
+		return string.Join( ", ", parts );
+	}
+}
+
+/// <summary>
+/// The playback parameters one command list sets (one Sequence, Track or Synth). Unset values are null / empty; the
+/// raw list stays available in <see cref="Commands"/> for codes not interpreted here (72, 75, 78, 83, 85, 108, 120 and the 2005 timeline detail; meanings unknown).
+/// </summary>
+public sealed class AcbParameters
+{
+	public static readonly AcbParameters Empty = new( Array.Empty<AcbCommand>(), null );
+
+	public IReadOnlyList<AcbCommand> Commands { get; }
+
+	/// <summary>Linear volume factor (146, or the base of 148).</summary>
+	public float? Volume { get; }
+
+	/// <summary>Random volume range either way (second value of 148), 0 when unset.</summary>
+	public float VolumeRandomRange { get; }
+
+	/// <summary>Pitch in cents (5, plus the base of 60), 0 when unset.</summary>
+	public int PitchCents { get; }
+
+	/// <summary>Random pitch range either way in cents (8, plus the range of 60), 0 when unset.</summary>
+	public int PitchRandomCents { get; }
+
+	/// <summary>3D pan angle in degrees (11; -29.9 / +29.9 on stereo pairs built from two mono waves).</summary>
+	public float? PanAngle { get; }
+
+	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto (CRI CriAtomExPanType numbering, [U]).</summary>
+	public int? PanType { get; }
+
+	/// <summary>3D attenuation distances (68, 69); metres in HE2 units [U].</summary>
+	public float? MinDistance { get; }
+	public float? MaxDistance { get; }
+
+	/// <summary>ACF category ids (65); SxSG: bgm 0, se 1, voice 2, event 3, se_slo 4, se2 5, system_se 6, system_se1 11.</summary>
+	public IReadOnlyList<int> Categories { get; }
+
+	public IReadOnlyList<AcbBusSend> BusSends { get; }
+
+	/// <summary>33: the layer is silent (it still counts in the cue's length).</summary>
+	public bool Muted { get; }
+
+	public AcbEnvelope Envelope { get; }
+
+	/// <summary>43: chance in percent that the sequence plays at all, null = always.</summary>
+	public int? PlayChance { get; }
+
+	/// <summary>79: at most this many plays of <see cref="CueLimitGroup" (an id inside the sheet) at once; 0 = no limit.</summary>
+	public int CueLimit { get; }
+	public int CueLimitGroup { get; } = -1;
+
+	/// <summary>94: how long a combo-sequential sequence waits for the next trigger before restarting at its first track [U].</summary>
+	public int? ComboTimeMs { get; }
+
+	/// <summary>121: the authoring tool's maximum-pitch hint (sum of pitches + 2 x random ranges + AISAC maxima). Informational; never apply it.</summary>
+	public int? MaxPitchHint { get; }
+
+	public bool IsEmpty => Commands.Count == 0;
+
+	/// <param name="strings">The sheet's StringValueTable (bus names), or null.</param>
+	public AcbParameters( IReadOnlyList<AcbCommand> commands, IReadOnlyList<string> strings )
+	{
+		Commands = commands;
+		var categories = new List<int>();
+		var sends = new List<AcbBusSend>();
+		int? attack = null, attackCurve = null, hold = null, decay = null, decayCurve = null, release = null, releaseCurve = null;
+		float? sustain = null;
+		foreach ( var c in commands )
+		{
+			switch ( c.Code )
+			{
+				case AcbCommandCode.Volume: Volume = (Volume ?? 1) * c.F32(); break;
+				case AcbCommandCode.VolumeWithRandom: Volume = (Volume ?? 1) * c.F32(); VolumeRandomRange += c.F32( 4 ); break;
+				case AcbCommandCode.Pitch: PitchCents += c.S16(); break;
+				case AcbCommandCode.PitchRandom: PitchRandomCents += c.U16(); break;
+				case AcbCommandCode.PitchWithRandom: PitchCents += c.S16(); PitchRandomCents += c.U16( 2 ); break;
+				case AcbCommandCode.PanAngle: PanAngle = (PanAngle ?? 0) + c.S16() / 10f; break;
+				case AcbCommandCode.PanType: PanType = c.U8(); break;
+				case AcbCommandCode.MinDistance: MinDistance = c.F32(); break;
+				case AcbCommandCode.MaxDistance: MaxDistance = c.F32(); break;
+				case AcbCommandCode.Category: categories.Add( (int)c.U32() ); break;
+				case AcbCommandCode.Mute: Muted |= c.U8() != 0; break;
+				case AcbCommandCode.PlayChance: PlayChance = c.U8(); break;
+				case AcbCommandCode.CueLimit: CueLimit = c.U16(); CueLimitGroup = c.U16( 2 ); break;
+				case AcbCommandCode.MaxPitchHint: MaxPitchHint = c.S16(); break;
+				case AcbCommandCode.ComboTime: ComboTimeMs = (int)c.U32(); break;
+				case AcbCommandCode.BusSend:
+				{
+					int index = c.U16();
+					string bus = strings != null && index < strings.Count ? strings[index] : null;
+					sends.Add( new AcbBusSend( index, bus, c.U16( 2 ) / 10000f ) );
+					break;
+				}
+				case AcbCommandCode.EnvelopeAttack: attack = c.U16(); attackCurve = c.U16( 2 ); break;
+				case AcbCommandCode.EnvelopeHold: hold = (int)c.U32(); break;
+				case AcbCommandCode.EnvelopeDecay: decay = c.U16(); decayCurve = c.U16( 2 ); break;
+				case AcbCommandCode.EnvelopeSustain: sustain = c.U16() / 10000f; break;
+				case AcbCommandCode.EnvelopeRelease: release = c.U16(); releaseCurve = c.U16( 2 ); break;
+			}
+		}
+		Categories = categories.Count > 0 ? categories : Array.Empty<int>();
+		BusSends = sends.Count > 0 ? sends : Array.Empty<AcbBusSend>();
+		if ( attack != null || hold != null || decay != null || sustain != null || release != null )
+		{
+			Envelope = new AcbEnvelope
+			{
+				AttackMs = attack, AttackCurve = attackCurve, HoldMs = hold, DecayMs = decay, DecayCurve = decayCurve,
+				SustainLevel = sustain, ReleaseMs = release, ReleaseCurve = releaseCurve,
+			};
+		}
+	}
+
+	public override string ToString() => AcbCommand.Format( Commands );
+}

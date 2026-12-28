@@ -1,0 +1,153 @@
+namespace HedgehogEngine2.Formats.Level;
+
+// Usings after the namespace line: see DataReader.cs.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+/// <summary>
+/// The stage table: <c>script/script_resident.pac</c> → <c>stagedata.lua</c> + <c>stagedata_dlcadd.lua</c>, global
+/// <c>stages = { {...}, ... }</c> (Shift-JIS text; only comments are non-ASCII). Rows are sorted by stage_no (stable;
+/// rows without one, the event stage w01m15, last). SxSG has 54 rows: 53 playable (stage_no 0..52) plus w01m15.
+/// </summary>
+public sealed class StageTable
+{
+	/// <summary>Archive holding the stage scripts, by <see cref="PacArchive.Key"/>.</summary>
+	public const string ArchiveKey = "script/script_resident";
+
+	public IReadOnlyList<StageRow> Rows { get; }
+
+	/// <summary>Rows with a stage_no (the stage select's 53 entries).</summary>
+	public IReadOnlyList<StageRow> Playable { get; }
+
+	readonly Dictionary<string, StageRow> byName = new( StringComparer.OrdinalIgnoreCase );
+
+	StageTable( List<StageRow> rows )
+	{
+		Rows = rows;
+		Playable = rows.Where( r => r.StageNo != null ).ToList();
+		foreach ( var row in rows )
+			if ( row.Name != null ) byName.TryAdd( row.Name, row );
+	}
+
+	/// <summary>A row by stage code (case-insensitive), or null.</summary>
+	public StageRow Find( string name ) => name != null && byName.TryGetValue( name, out var row ) ? row : null;
+
+	/// <summary>Parses stage scripts (file name, bytes), in load order.</summary>
+	public static StageTable Read( IEnumerable<KeyValuePair<string, byte[]>> scripts )
+	{
+		var rows = new List<StageRow>();
+		foreach ( var script in scripts )
+		{
+			var stages = LuaTableParser.Global( LuaTableParser.Parse( script.Value ), "stages" );
+			if ( stages.Kind != LuaValueKind.Table ) throw new InvalidDataException( $"{script.Key}: no 'stages' table" );
+			foreach ( var item in stages.Table.Items )
+				if ( item.Kind == LuaValueKind.Table ) rows.Add( new StageRow( item.Table, script.Key ) );
+		}
+		return new StageTable( rows.OrderBy( r => r.StageNo ?? 999 ).ToList() );
+	}
+
+	/// <summary>
+	/// Reads every <c>stagedata*.lua</c> of <see cref="ArchiveKey"/> in archive order, or returns null if the archive
+	/// is missing.
+	/// </summary>
+	public static StageTable Load( PacLibrary library )
+	{
+		var archive = library.Get( ArchiveKey );
+		if ( archive == null ) return null;
+		var scripts = new List<KeyValuePair<string, byte[]>>();
+		foreach ( var entry in archive.Entries )
+			if ( string.Equals( entry.Ext, "lua", StringComparison.OrdinalIgnoreCase ) && entry.Name.StartsWith( "stagedata", StringComparison.OrdinalIgnoreCase ) )
+				scripts.Add( new KeyValuePair<string, byte[]>( entry.FileName, entry.Read() ) );
+		return Read( scripts );
+	}
+}
+
+/// <summary>
+/// One row of the stage table. Field meanings from the script's own header (translated in notes/level.md 1.1). The
+/// three resource codes default as the game does: stage → name, path → stage → name, gedit → name.
+/// </summary>
+public sealed class StageRow
+{
+	public StageRow( LuaTable fields, string source )
+	{
+		Fields = fields;
+		Source = source;
+	}
+
+	/// <summary>Every field as parsed (including ones this class has no property for).</summary>
+	public LuaTable Fields { get; }
+
+	/// <summary>Script file the row came from (<c>stagedata.lua</c> or <c>stagedata_dlcadd.lua</c>).</summary>
+	public string Source { get; }
+
+	/// <summary>Stage code, the unique id menus and saves use (e.g. <c>w01a11</c>).</summary>
+	public string Name => Fields["name"].AsString;
+
+	/// <summary>The <c>stage</c> field as written (null if absent).</summary>
+	public string StageField => Fields["stage"].AsString;
+
+	/// <summary>The <c>path</c> field as written (null if absent).</summary>
+	public string PathField => Fields["path"].AsString;
+
+	/// <summary>The <c>gedit</c> field as written (null if absent).</summary>
+	public string GeditField => Fields["gedit"].AsString;
+
+	/// <summary>Code of the stage resources (terrain, collision, lights): <c>stage</c>, default <see cref="Name"/>.</summary>
+	public string ResourceCode => NonEmpty( StageField ) ?? Name;
+
+	/// <summary>Code of the path resources (.path in its <c>_misc</c>): <c>path</c>, default <see cref="ResourceCode"/>.</summary>
+	public string PathCode => NonEmpty( PathField ) ?? ResourceCode;
+
+	/// <summary>Code of the object layout (<c>gedit/&lt;code&gt;_gedit.pac</c>): <c>gedit</c>, default <see cref="Name"/>.</summary>
+	public string GeditCode => NonEmpty( GeditField ) ?? Name;
+
+	/// <summary>Unique sequential number, 0-based; null for the event stage w01m15.</summary>
+	public int? StageNo => Fields["stage_no"].AsInt;
+
+	/// <summary>Attributes: pointcloud, autosave, whitespace (hub), boss, usespeedlinefolloweffect, iblCaptureWithSvCol.</summary>
+	public string[] Attrs => Fields.Strings( "attrs" );
+
+	public bool HasAttr( string attr ) => Array.IndexOf( Attrs, attr ) >= 0;
+
+	/// <summary>BGM cue name (null = the default rule).</summary>
+	public string Bgm => Fields["bgm"].AsString;
+
+	/// <summary>Time limit in seconds, if any.</summary>
+	public double? TimeLimit => Fields["timelimit"].AsNumber;
+
+	/// <summary>Length of the start noise effect in seconds (default 2.0).</summary>
+	public double NoiseTime => Fields["noisetime"].AsNumber ?? 2.0;
+
+	/// <summary>Clear condition: goal or time (null = default).</summary>
+	public string Clear => Fields["clear"].AsString;
+
+	/// <summary>Up to 5 missions: goal, rank, nodamage, ring, redring.</summary>
+	public string[] Mission => Fields.Strings( "mission" );
+
+	/// <summary>Rings needed for the ring mission.</summary>
+	public double? RingMission => Fields["ring_mission"].AsNumber;
+
+	/// <summary>Rank thresholds in seconds for S, A, B, C, D.</summary>
+	public double[] Rank => Fields.Numbers( "rank" );
+
+	/// <summary>Result-screen stage name (provisional); see <see cref="LuaValue.Raw"/> for non-ASCII text.</summary>
+	public string StageName => Fields["stage_name"].AsString;
+
+	/// <summary>Scene parameter (NeedleFxSceneData) name to use.</summary>
+	public string SceneParamName => Fields["scene_param_name"].AsString;
+
+	/// <summary>Stage to search the scene parameters in (development only).</summary>
+	public string SceneParamStage => Fields["scene_param_stage"].AsString;
+
+	/// <summary>Scene parameter slot to start in.</summary>
+	public int? DefaultSceneParamNo => Fields["default_scene_param_no"].AsInt;
+
+	/// <summary>Death height (Y); overrides the scene parameters' stageConfig.common.deadline.</summary>
+	public double? DeadHeight => Fields["deadheight"].AsNumber;
+
+	static string NonEmpty( string s ) => string.IsNullOrEmpty( s ) ? null : s;
+
+	public override string ToString() => $"{StageNo} {Name} (stage {ResourceCode}, path {PathCode}, gedit {GeditCode})";
+}

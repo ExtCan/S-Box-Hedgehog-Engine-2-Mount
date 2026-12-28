@@ -1,0 +1,92 @@
+using System;
+using HedgehogEngine2.Formats;
+using HedgehogEngine2.Formats.Materials;
+
+namespace HedgehogEngine2;
+
+public abstract partial class He2Mount
+{
+	/// <summary>What the game's own shaders sample and read, by shader name.</summary>
+	internal ShaderCatalog Shaders { get; private set; }
+
+	partial void RegisterMaterials( MountContext context )
+	{
+		Shaders = new ShaderCatalog( Library );
+		foreach ( var pac in Library.Archives )
+			foreach ( var entry in pac.OfExtension( "material" ) )
+				context.Add( ResourceType.Material, MountPaths.Of( entry, "" ), new He2MaterialLoader( entry, MeshRenderSlot.Opaque ) );
+	}
+
+	partial void ShutdownMaterials()
+	{
+		Shaders?.Clear();
+		Shaders = null;
+		He2MaterialMotion.Forget();
+	}
+
+	/// <summary>
+	/// The material a model in <paramref name="near"/> asks for by name, drawn the way its mesh slot says. Main thread
+	/// only. Falls back to a plain material when the game doesn't ship it.
+	/// </summary>
+	public async Task<Material> LoadMaterial( PacArchive near, string name, MeshRenderSlot slot )
+	{
+		var entry = string.IsNullOrEmpty( name ) ? null : Library.Resolve( near, name, "material" );
+		if ( entry is null ) return Material.Load( "materials/default.vmat" );
+
+		var path = Asset( MountPaths.Of( entry, ".vmat" ) );
+		if ( slot != MeshRenderSlot.Opaque ) path += $"/{He2MaterialLoader.NameOf( slot )}.vmat";
+		return GetByPath( path ) is { } loader && await loader.GetOrCreate() is Material material ? material : Material.Load( "materials/default.vmat" );
+	}
+}
+
+/// <summary>
+/// A <c>.material</c>. The mesh, not the material, says whether it is drawn solid, cut out or see-through, so the other two
+/// are children of the solid one: <c>x.vmat/cutout.vmat</c> and <c>x.vmat/transparent.vmat</c>.
+/// </summary>
+sealed class He2MaterialLoader( PacEntry entry, MeshRenderSlot slot ) : ResourceLoader<He2Mount>
+{
+	public static string NameOf( MeshRenderSlot slot ) => slot switch
+	{
+		MeshRenderSlot.Transparent => "transparent",
+		MeshRenderSlot.PunchThrough => "cutout",
+		MeshRenderSlot.Special => "special",
+		_ => "solid",
+	};
+
+	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
+	{
+		type = ResourceType.Material;
+		foreach ( var other in new[] { MeshRenderSlot.Transparent, MeshRenderSlot.PunchThrough, MeshRenderSlot.Special } )
+			if ( slot == MeshRenderSlot.Opaque && string.Equals( name, NameOf( other ) + ".vmat", StringComparison.OrdinalIgnoreCase ) )
+				return new He2MaterialLoader( entry, other );
+		type = ResourceType.None;
+		return null;
+	}
+
+	protected override async Task<object> LoadAsync()
+	{
+		var host = Host;
+		var (look, loops) = await GameTask.RunInThreadAsync( () =>
+		{
+			var file = MaterialFile.Read( entry.Read(), entry.Name );
+			var binding = MaterialBinding.Bind( file, host.Shaders.Get( file.ShaderName ) );
+			return (He2Look.Of( binding, slot ), He2MaterialMotion.LoopsOf( entry ));
+		} );
+
+		// Every picture at once; each reads and decodes on its own worker.
+		var pictures = look.Textures.ToArray();
+		var loaded = await GameTask.WhenAll( pictures.Select( p => host.FindTexture( entry.Archive, p.Value )?.GetOrCreate() ?? GameTask.FromResult<object>( null ) ) );
+
+		var material = Material.Create( Path, "shaders/hedgehog2.shader", false );
+		foreach ( var (feature, value) in look.Features ) material.SetFeature( feature, value );
+		foreach ( var (field, value) in look.Values ) material.Set( field, value );
+		foreach ( var (field, texture) in He2Textures.Neutral ) material.Set( field, texture );
+		material.Set( "Normal3", material.GetTexture( "Normal2" ) );
+		material.Set( "Glow2", material.GetTexture( "Glow" ) );
+		for ( int i = 0; i < pictures.Length; i++ )
+			if ( loaded[i] is Texture texture ) material.Set( pictures[i].Key, texture );
+
+		He2MaterialMotion.Add( material, look, loops );
+		return material;
+	}
+}

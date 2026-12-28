@@ -1,0 +1,65 @@
+Third-party notices
+===================
+
+This mount is original code, except for the parts below, which are C# ports of open-source libraries.
+It contains no files of any game: everything it shows or plays is read from the player's own installation.
+
+
+1. Animation decompression (Code/Formats/Animation/AclTracks.cs)
+----------------------------------------------------------------
+Decoder for ACL 2.0 "compressed_tracks" (uniformly sampled qvvf transform tracks), ported to C# from the
+Animation Compression Library v2.0.6 (https://github.com/nfrechette/acl): core/impl/compressed_headers.h,
+core/hash.h, decompression/impl/transform_constant_track_cache.h, transform_animated_track_cache.h and
+math/vector4_packing.h, with the float operations of Realtime Math (https://github.com/nfrechette/rtm)
+quat_from_positive_w / vector_mul_add on x64. Only the decode-every-key path is ported (no seeking caches, no SIMD,
+no streaming database). Both libraries are MIT licensed:
+
+Copyright (c) 2017 Nicholas Frechette & Animation Compression Library contributors
+Copyright (c) 2018 Nicholas Frechette (Realtime Math)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+2. HCA audio decoding (Code/Formats/Audio/HcaDecoder.cs, Code/Formats/Audio/HcaTables.cs)
+----------------------------------------------------------------------------------------
+A managed C# port of clHCA, the CRI HCA decoder in vgmstream (src/coding/libs/clhca.c), used under the ISC licence:
+
+Copyright (c) 2008-2025 Adam Gashlin, Fastelbja, Ronny Elfert, bnnm,
+                        Christopher Snowhill, NicknineTheEagle, bxaimc,
+                        Thealexbarney, CyberBotX, EdnessP, et al
+
+Portions Copyright (c) 2004-2008, Marko Kreen
+Portions Copyright 2001-2007  jagarl / Kazunori Ueno <jagarl@creator.club.ne.jp>
+Portions Copyright (c) 1998, Justin Frankel/Nullsoft Inc.
+Portions Copyright (C) 2006 Nullsoft, Inc.
+Portions Copyright (c) 2005-2007 Paul Hsieh
+Portions Copyright (C) 2000-2004 Leshade Entis, Entis-soft.
+Portions Public Domain originating with Sun Microsystems
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

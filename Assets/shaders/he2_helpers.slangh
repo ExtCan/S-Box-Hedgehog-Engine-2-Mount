@@ -1,0 +1,146 @@
+// Reading the textures of a Hedgehog Engine 2 material and turning what they hold into a surface. Included inside the surface
+// struct of hedgehog2.shader, so these are members of it and see its fields.
+
+	static float3 ToLinear( float3 c ) { return pow( abs( c ), 2.2 ); }
+
+	static float2 Uv( SurfaceInput<Varyings> i, float code )
+	{
+		int set = int( code + 0.5 ) & 3;
+		if ( set == 0 ) return i.Uv;
+		if ( set == 1 ) return i.Uv2;
+		return set == 2 ? i.Varyings.Uv23.xy : i.Varyings.Uv23.zw;
+	}
+
+	static float Fold( int mode, float x )
+	{
+		if ( mode == 0 ) return x;
+		if ( mode == 1 ) return 1.0 - abs( frac( x * 0.5 ) * 2.0 - 1.0 );
+		return clamp( mode == 3 ? abs( x ) : x, 0.002, 0.998 );
+	}
+
+	/// A texture at a uv, repeated, mirrored or clamped as the material asks.
+	static float4 At( SurfaceInput<Varyings> i, MaterialTexture2D texture, float code, float2 uv )
+	{
+		int modes = int( code + 0.5 ) >> 2;
+		if ( modes == 0 ) return i.Sample( texture, uv );
+		if ( modes == 18 ) return i.Sample( texture, uv, He2Clamp );
+		if ( modes == 9 ) return i.Sample( texture, uv, He2Mirror );
+		return i.Sample( texture, float2( Fold( modes & 7, uv.x ), Fold( modes >> 3, uv.y ) ) );
+	}
+
+	static float2 Moved( float2 uv, float4 turn, float4 shift ) { return uv.x * turn.xy + uv.y * turn.zw + shift.xy; }
+
+	/// The same at the mesh's own uv, moved by the material's animation and an offset.
+	static float4 Read( SurfaceInput<Varyings> i, MaterialTexture2D texture, float code, float4 turn, float4 shift, float2 offset = 0 )
+	{
+		return At( i, texture, code, Moved( Uv( i, code ), turn, shift ) + offset );
+	}
+
+	/// Reflectance, smoothness, metalness and occlusion. A material without the texture gives the reflectance itself, one with
+	/// it four times as much.
+	float4 ReadPrm( SurfaceInput<Varyings> i, float2 offset = 0 )
+	{
+		if ( Switches.x > 0.5 ) return Read( i, Prm, UvSetsA.y, PrmTurn, PrmShift, offset );
+		return float4( PbrFactor.x * 4.0, PbrFactor.y, PbrFactor.z, 1.0 );
+	}
+
+	static float3 Unpack( float2 texel )
+	{
+		float2 xy = texel * 2.0 - 1.0;
+		return float3( xy, sqrt( 1.0 - min( dot( xy, xy ), 1.0 ) ) );
+	}
+
+	/// A normal of a normal map in world space. Where the mesh has no usable tangent the game shades with the vertex normal.
+	/// Back faces keep the front's normal, as in the game.
+	static float3 World( SurfaceInput<Varyings> i, float3 n )
+	{
+		float3 up = i.FrontFace ? i.Normal : -i.Normal;
+		float size = dot( i.TangentU, i.TangentU );
+		if ( size < 0.000001 ) return up;
+		float3 u = i.TangentU / sqrt( size );
+		float3 v = normalize( cross( up, u ) );
+		if ( dot( v, i.TangentV ) < 0 ) v = -v;
+		return normalize( n.x * u + n.y * v + n.z * up );
+	}
+
+	/// A fine normal map laid over a coarse one (both in tangent space), turning the fine one into the coarse one's frame.
+	static float3 Overlay( float3 coarse, float3 fine )
+	{
+		float3 t = coarse + float3( 0, 0, 1 );
+		float3 u = fine * float3( -1, -1, 1 );
+		return t * dot( t, u ) / t.z - u;
+	}
+
+	/// Lays the material's fine normal map over a normal. It fades out with distance.
+	float3 AddDetail( SurfaceInput<Varyings> i, float3 normalTs, float2 offset = 0 )
+	{
+		if ( DetailFactor.x <= 0 ) return normalTs;
+		float metres = length( i.Position - i.Camera ) / 39.3701;
+		float far = saturate( ( metres - ( DetailFactor.y - DetailFactor.z ) ) / max( 2.0 * DetailFactor.z, 0.001 ) );
+		float weight = 1.0 - far;
+		if ( DetailFactor.w > 0.5 ) weight *= i.Varyings.Color.r;
+		float2 uv = Moved( Uv( i, UvSetsC.z ), Normal3Turn, Normal3Shift ) * DetailFactor.x + offset;
+		float3 fine = Unpack( At( i, Normal3, UvSetsC.z, uv ).rg );
+		return normalize( lerp( normalTs, Overlay( normalTs, fine ), weight ) );
+	}
+
+	/// The camera's right and up, for a camera that doesn't roll.
+	static void CameraAxes( SurfaceInput<Varyings> i, out float3 right, out float3 up )
+	{
+		float3 side = cross( i.CameraDirection, float3( 0, 0, 1 ) );
+		right = dot( side, side ) > 0.000001 ? normalize( side ) : float3( 0, -1, 0 );
+		up = cross( right, i.CameraDirection );
+	}
+
+	/// Where a normal as the camera sees it lies on the picture of a ball.
+	static float2 OnBall( SurfaceInput<Varyings> i, float3 normal )
+	{
+		float3 right, up;
+		CameraAxes( i, right, up );
+		return float2( dot( normal, right ), -dot( normal, up ) ) * 0.5 + 0.5;
+	}
+
+	/// Light grazing the surface: 0 facing the viewer, up to `strength` at the silhouette.
+	static float Rim( float3 normal, float3 view, float4 shape )
+	{
+		return pow( saturate( 1.0 + shape.z - dot( normal, view ) ), shape.y ) * shape.x;
+	}
+
+	/// The game's position in metres (Y up) of a point of the world.
+	static float3 Metres( float3 position ) { return position.yzx / 39.3701; }
+
+	/// Colour, opacity and glow common to all materials: everything but the way a family combines its textures.
+	float Opacity( SurfaceInput<Varyings> i, float alpha, float2 offset = 0 )
+	{
+		alpha *= i.VertexTint.a;
+		if ( Switches.z > 0.5 ) alpha *= i.Varyings.Color.a;
+		if ( Switches.w > 0.5 ) alpha *= Read( i, AlphaMap, UvSetsB.w, AlphaMapTurn, AlphaMapShift, offset ).r;
+		return alpha;
+	}
+
+	/// Hands a finished surface to the engine.
+	void Finish( inout SurfaceOutput o, float3 albedo, float3 normal, float4 prm, float3 emission, float opacity, float reflectance = 0.25 )
+	{
+		o.Normal = normal;
+		o.Albedo = albedo;
+		o.Emission = emission;
+		// Solid materials keep other data in the alpha of their colour texture.
+		o.Opacity = AlphaTest || Translucent || AdditiveBlend || MultiplyBlend ? opacity : 1;
+		o.Metalness = prm.b;
+		o.Roughness = max( 1.0 - prm.g, 0.01 );
+		o.AmbientOcclusion = prm.a;
+		// The engine assumes 4% reflectance; the game keeps its own in red, at a quarter of the stored value except on eyes.
+		o.SpecularScale = lerp( prm.r * reflectance / 0.04, 1.0, prm.b );
+		o.AlphaTestReference = Cutoff;
+		o.Additive = AdditiveBlend;
+	}
+
+	/// Turns a finished surface into one that light doesn't touch.
+	static void Unlit( inout SurfaceOutput o, bool fog = true )
+	{
+		o.Emission += o.Albedo;
+		o.Albedo = 0;
+		o.Specular = false;
+		o.DiffuseScale = 0;
+		o.Fog = fog;
+	}
