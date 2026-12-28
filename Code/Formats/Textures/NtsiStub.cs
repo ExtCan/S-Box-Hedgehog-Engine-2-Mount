@@ -9,7 +9,7 @@ using System.Text;
 
 /// <summary>
 /// NTSI v1 stub: what a streamed texture's <c>.dds</c> pac entry holds instead of pixels (6,982 of SxSG's 21,421
-/// textures; notes/ntsp.md section 3). All values little-endian:
+/// textures). All values little-endian:
 /// <code>
 /// 0x00 "NTSI", u32 version (1), u32 reserved (0), u32 nameSize (strlen + 1), u32 inlineMipSize, i32 inlineMipIndex
 /// 0x18 char package[nameSize]          -> texture_streaming/&lt;package&gt;.ntsp
@@ -77,7 +77,7 @@ public sealed class NtsiStub
 	/// <summary>
 	/// Structural mismatches between this stub's header and its package entry, which make a rebuild impossible: "size"
 	/// (width/height), "mipcount" (blocks != mips), "not 2D", "block sizes" (some block is not the DDS size of its mip).
-	/// Empty when the rebuild is valid; all 6,982 SxSG stubs pass (the checks of tools/ntsp.py verify).
+	/// Empty when the rebuild is valid; all 6,982 SxSG stubs pass.
 	/// </summary>
 	public List<string> CheckEntry( NtspPackage package, NtspEntry entry )
 	{

@@ -171,7 +171,7 @@ public enum MirageKind
 
 /// <summary>
 /// One Mirage resource with its offsets normalised to big-endian origin-relative u32 values, so one reader handles
-/// every variant (see notes/model.md section 3):
+/// every variant:
 /// <list type="bullet">
 /// <item>sample-chunk v2 (.model, .terrain-model, .material): origin = resource start + 0x10; the data follows the
 /// header of the deepest last node, which is always <c>Contexts</c> (its value is the data version);</item>

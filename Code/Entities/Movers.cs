@@ -19,11 +19,17 @@ public sealed class MoverGimmick : StageGimmick
 	Vector3 home, offset;
 	StagePath path;
 	float startAt, length, startDistance;
-	bool started;
+	bool started, told;
+	Vector3 axis;
+	Rotation facing;
+	float angle;
 
 	protected override void Begin()
 	{
 		home = WorldPosition;
+		facing = WorldRotation;
+		var around = P.Vector( Prefix + "rotAxis" );
+		axis = Direction( around.X, around.Y, around.Z ).Normal;
 		bool waits = P.Flag( Prefix + "eventDriven" ) || P.Is( Prefix + "eventDriven", "EVENT_ON" );
 		started = !waits;
 		// Objects on "global" time stay in step with each other whenever they appear.
@@ -48,6 +54,7 @@ public sealed class MoverGimmick : StageGimmick
 
 	public override void Signal( StageSignal signal )
 	{
+		told = signal == StageSignal.On;
 		if ( signal == StageSignal.On && !started )
 		{
 			started = true;
@@ -58,6 +65,11 @@ public sealed class MoverGimmick : StageGimmick
 
 	protected override void OnFixedUpdate()
 	{
+		// Some turn all the time, some faster or only once they were told to.
+		float turn = P.Number( Prefix + "rotSpeed" ), after = P.Number( Prefix + "rotSpeedEvent" );
+		if ( told && after != 0 ) turn = after;
+		if ( turn != 0 && axis != default ) WorldRotation = Rotation.FromAxis( axis, angle = (angle + turn * Time.Delta) % 360 ) * facing;
+
 		float speed = P.Number( Prefix + "speed", P.Number( Prefix + "moveSpeed" ) ) * M;
 		if ( !started || length < 1 || speed <= 0 ) return;
 		arrived = (Time.Now - startAt) * speed >= length;
@@ -248,5 +260,48 @@ public sealed class PillarGimmick : StageGimmick
 		float part = t < there ? t / there : t < there + stay ? 1 : t < there + stay + back ? 1 - (t - there - stay) / back : 0;
 		if ( P.Is( "initState", "BACKWARD" ) ) part = 1 - part;
 		WorldPosition = home + offset * part;
+	}
+}
+
+/// <summary>
+/// Something a generator puts out: it floats along its direction for its time and starts over, or stays where it is when
+/// it has no speed. Whoever touches it may set off what the designers connected.
+/// </summary>
+[Title( "Generated" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "all_inclusive" )]
+public sealed class GeneratedGimmick : StageGimmick
+{
+	Vector3 home, step;
+	float from, lasts, again;
+	bool stepped;
+
+	protected override void Begin()
+	{
+		home = WorldPosition;
+		var way = P.Vector( "moveDirection" );
+		float speed = P.Number( "moveSpeed" );
+		step = speed > 0 ? Direction( way.X, way.Y, way.Z ).Normal * speed * M : default;
+		lasts = P.Number( "activeTime" );
+		// Without a time to come back it goes only once.
+		again = MathF.Max( P.Number( "spawnInterval" ), MathF.Max( P.Number( "respawnTime" ), 0 ) );
+		from = Time.Now + P.Number( "spawnDelay" );
+	}
+
+	protected override void Stood( IStageActor who )
+	{
+		if ( stepped ) return;
+		stepped = true;
+		Fire( "touchActions" );
+	}
+
+	protected override void OnFixedUpdate()
+	{
+		if ( step == default || lasts <= 0 ) return;
+		float t = Time.Now - from;
+		if ( t > lasts && again > 0 && t > MathF.Max( again, lasts ) )
+		{
+			from = Time.Now;
+			t = 0;
+		}
+		WorldPosition = home + step * Math.Clamp( t, 0, lasts );
 	}
 }

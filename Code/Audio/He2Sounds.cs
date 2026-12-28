@@ -5,6 +5,9 @@ namespace HedgehogEngine2;
 
 public abstract partial class He2Mount
 {
+	/// <summary>The key of the game's encrypted waves, or 0 when they aren't encrypted.</summary>
+	protected virtual ulong AudioKey => 0;
+
 	/// <summary>Every cue sheet of the game, or null before the mount is ready.</summary>
 	public AcbLibrary Sounds { get; private set; }
 
@@ -12,6 +15,7 @@ public abstract partial class He2Mount
 	{
 		// Only the sheets' tables are read here; waves are read and decoded when something asks for them.
 		Sounds = AcbLibrary.Scan( Files, ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );
+		Sounds.Key = AudioKey;
 		foreach ( var error in Sounds.Errors.Take( 20 ) ) Log.Warning( $"{error}" );
 
 		var taken = new HashSet<string>( StringComparer.OrdinalIgnoreCase );

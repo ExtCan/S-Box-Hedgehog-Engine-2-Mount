@@ -9,6 +9,7 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 {
 	string mode = ShadowRules.Forward;
 	string side;
+	StagePath sidePath;
 	float gaining, lastSpeed;
 
 	/// <summary>Which way the picture looked last; the stick is meant that way.</summary>
@@ -19,7 +20,8 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 
 	void ICameraModifier.ModifyCamera( CameraComponent camera, ref Sandbox.CameraView view )
 	{
-		if ( IsProxy || motion is null || camera != Scene.Camera || !Controller.UseCameraControls ) return;
+		// In noclip or a seat the player's own camera is the right one.
+		if ( IsProxy || motion is null || aside || camera != Scene.Camera || !Controller.UseCameraControls ) return;
 		if ( !StageCameras.Apply( GameObject, camera, ref view ) ) return;
 		seen = view.Rotation;
 		// What the player aims at is in the middle of the picture.
@@ -41,14 +43,16 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 	/// <summary>The stick as a direction on the ground he stands on, seen from the camera; also on walls and ceilings.</summary>
 	System.Numerics.Vector3 Aim()
 	{
-		if ( stick.LengthSquared < 0.0025f ) return default;
+		bool steering = stick.LengthSquared >= 0.0025f;
+		if ( !steering && !runway.IsValid() ) return default;
 		var ground = MotionSpace.Direction( motion.Grounded ? motion.GroundNormal : System.Numerics.Vector3.UnitY );
 		var ahead = seen.Forward - ground * Vector3.Dot( seen.Forward, ground );
 		// Looking straight down on him: up in the picture is ahead.
 		if ( ahead.Length < 0.1f ) ahead = seen.Up - ground * Vector3.Dot( seen.Up, ground );
 		ahead = ahead.Normal;
-		var way = ahead * stick.x + Vector3.Cross( ground, ahead ) * stick.y;
-		float push = MathF.Min( stick.Length, 1 );
+		var way = steering ? (ahead * stick.x + Vector3.Cross( ground, ahead ) * stick.y).Normal : default;
+		(way, float push) = Steered( way, steering ? MathF.Min( stick.Length, 1 ) : 0 );
+		way -= ground * Vector3.Dot( way, ground );
 		// The movement wants it as if he stood upright, and turns it onto his ground itself.
 		var level = MotionMath.Carry( MotionSpace.Axes( way.Normal ), MotionSpace.Axes( ground ), System.Numerics.Vector3.UnitY );
 		return MotionMath.Unit( MotionMath.Flat( level, System.Numerics.Vector3.UnitY ), default ) * push;
@@ -88,13 +92,24 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 					if ( place.IsValid() && shape.Touches( a, b ) ) line = place.Values.Text( "pathName" );
 		}
 		if ( next != ShadowRules.Side ) line = null;
-		if ( next == mode && line == side ) return;
+		if ( next == mode && line == side )
+		{
+			KeepLine();
+			return;
+		}
 		var path = string.IsNullOrEmpty( line ) ? null : StagePath.Find( Scene, line );
 		// A side view without its line would let him wander off.
 		if ( next == ShadowRules.Side && !path.IsValid() ) (next, line) = (ShadowRules.Forward, null);
 		if ( next != mode && Read( Host, next ) is { } rules ) motion.Rules = rules;
-		(mode, side) = (next, line);
-		motion.SidePath = world.Line( path );
+		(mode, side, sidePath) = (next, line, path);
+		KeepLine();
+	}
+
+	/// <summary>The line he is kept on in a side view; one the stage runs him along goes before the view's own.</summary>
+	void KeepLine()
+	{
+		motion.Led = runway.IsValid();
+		motion.SidePath = world.Line( mode == ShadowRules.Side && runway.IsValid() ? runway : sidePath );
 	}
 
 	string HomeMode()

@@ -79,8 +79,14 @@ public sealed class StageCameras : Component
 			if ( hit.StartedSolid ) hit = Trace( radius / 4 );
 			return hit.StartedSolid ? 1 : hit.Fraction;
 
-			SceneTraceResult Trace( float size ) => scene.Trace.Sphere( size * He2Space.Scale, He2Space.Position( from ), He2Space.Position( to ) )
-				.WithTag( "world" ).WithoutTags( "player", "trigger" ).Run();
+			SceneTraceResult Trace( float size )
+			{
+				var way = scene.Trace.Sphere( size * He2Space.Scale, He2Space.Position( from ), He2Space.Position( to ) );
+				var solid = way.WithTag( "world" ).WithoutTags( "player", "trigger" ).Run();
+				// Stages have walls that stop only the camera. They are thin, so a camera that touches one already may pass.
+				var wall = way.HitTriggersOnly().WithTag( StageVolume.TagOf( StageVolumeKind.Camera ) ).Run();
+				return wall.Hit && !wall.StartedSolid && wall.Fraction < solid.Fraction ? wall : solid;
+			}
 		}
 	}
 

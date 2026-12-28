@@ -29,7 +29,7 @@ public enum TextureKind
 
 /// <summary>
 /// A DDS texture: the 128-byte header ("DDS " + 124-byte DDS_HEADER), the 20-byte DDS_HEADER_DXT10 when the FourCC is
-/// "DX10", then the pixel data, every case Shadow Generations has (notes/ntsp.md sections 5, 6, 9.3):
+/// "DX10", then the pixel data, every case Shadow Generations has:
 /// <list type="bullet">
 /// <item>formats: DX10 DXGI codes, legacy FourCC strings DXT1/DXT2-5/ATI1/BC4U/BC4S/ATI2/BC5U/BC5S, numeric D3DFMT
 /// FourCCs 36/110-116 (112 = R16G16_FLOAT, 113 = R16G16B16A16_FLOAT, 114 = R32_FLOAT, 116 = R32G32B32A32_FLOAT),
@@ -96,7 +96,7 @@ public sealed class DdsFile
 	public DdsFormat Format { get; }
 	/// <summary>How a legacy header names the format ("DXT1", "ATI2", "D3DFMT 113", "masks", "L8"...); null for DX10.</summary>
 	public string LegacyFormat { get; }
-	/// <summary>"DX10" or "legacy &lt;LegacyFormat&gt;", as notes/ntsp.md's inventory table names storage.</summary>
+	/// <summary>"DX10" or "legacy &lt;LegacyFormat&gt;", naming how the format is stored.</summary>
 	public string StorageLabel => IsDx10 ? "DX10" : "legacy " + LegacyFormat;
 
 	public TextureKind Kind { get; }
@@ -277,7 +277,7 @@ public sealed class DdsFile
 	/// <summary>The header bytes ("DDS " up to the end of the DX10 extension, if any).</summary>
 	public ReadOnlySpan<byte> HeaderBytes => Data.AsSpan( HeaderOffset, HeaderSize );
 
-	/// <summary>True when the mip chain goes down to 1x1 (computed from width and height, as ntsp.py does).</summary>
+	/// <summary>True when the mip chain goes down to 1x1 (computed from width and height).</summary>
 	public bool HasFullMipChain => MipCount == 32 - BitOperations.LeadingZeroCount( (uint)Math.Max( Width, Height ) );
 
 	/// <summary>A one-line summary, e.g. "1024x1024 cube x6, 7 mips, BC6H_UF16 (DX10)".</summary>

@@ -144,7 +144,7 @@ sealed class StageObjectPlacer
 		{
 			var path = new GameObject( ready, true, spline.Name ).AddComponent<StagePath>();
 			path.PathName = spline.Name;
-			path.Kind = spline.Name.Contains( "gr_path", StringComparison.OrdinalIgnoreCase ) || spline.Name.Contains( "@GR", StringComparison.OrdinalIgnoreCase ) ? StagePathKind.Grind
+			path.Kind = spline.Type == Formats.Level.SplinePathType.Grind || spline.Name.Contains( "@GR", StringComparison.OrdinalIgnoreCase ) ? StagePathKind.Grind
 				: spline.Name.Contains( "objpath", StringComparison.OrdinalIgnoreCase ) ? StagePathKind.Object : StagePathKind.Guide;
 			path.Points = spline.Positions.Select( He2Space.Position ).ToList();
 			path.Ups = spline.Up.Select( He2Space.Direction ).ToList();

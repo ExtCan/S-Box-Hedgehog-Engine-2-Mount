@@ -7,9 +7,9 @@ using static MotionMath;
 
 public sealed partial class ShadowMotion
 {
-	/// <summary>How far the homing attack looks, and how far to the side (exe).</summary>
+	/// <summary>How far the homing attack looks, and how far to the side (from the game's program).</summary>
 	const float HomingReach = 25, HomingAngle = 60;
-	/// <summary>Longest flight at a target, and how long he flies on when it is gone (exe).</summary>
+	/// <summary>Longest flight at a target, and how long he flies on when it is gone (from the game's program).</summary>
 	const float HomingTime = 1, HomingLostTime = 0.3f, HomingStop = 0.1f;
 
 	readonly List<MotionTarget> targets = new();
@@ -176,8 +176,10 @@ public sealed partial class ShadowMotion
 
 	void StepFall( float dt )
 	{
-		if ( sinceGround <= rules.Fall.TolerateJumpTime && Pressed( MotionButtons.Jump ) )
+		// Ground he can't stand on never becomes ground; when he hangs on it going nowhere, he can at least jump off.
+		if ( (sinceGround <= rules.Fall.TolerateJumpTime || propped > 0.4f) && Pressed( MotionButtons.Jump ) )
 		{
+			propped = 0;
 			Jump();
 			return;
 		}
@@ -185,7 +187,11 @@ public sealed partial class ShadowMotion
 		FallRun( dt );
 		Pull( AirGravity, dt );
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
-		else TouchWallOrRail();
+		else
+		{
+			propped = Velocity.LengthSquared() < 1 ? propped + dt : 0;
+			TouchWallOrRail();
+		}
 	}
 
 	/// <summary>Steering in a fall: slower than in a jump.</summary>

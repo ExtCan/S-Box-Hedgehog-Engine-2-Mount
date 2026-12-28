@@ -81,11 +81,23 @@ public abstract partial class HedgehogEnemy
 		yield return Stay( 4, 0, () => Target.IsValid() );
 	}
 
+	/// <summary>Flies up until the ground is this many metres below.</summary>
+	protected IEnumerator Rise( float metres )
+	{
+		for ( float t = 0; t < 3; t += Time.Delta )
+		{
+			var under = Scene.Trace.Ray( WorldPosition + Vector3.Up * M, WorldPosition + Vector3.Down * metres * M ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris", "ragdoll" ).Run();
+			if ( !under.Hit ) yield break;
+			Mover.Move( Vector3.Up * 3 * M );
+			yield return null;
+		}
+	}
+
 	/// <summary>Comes down from above.</summary>
 	protected IEnumerator DropIn( float height, float speed, string loop, string land, string cue )
 	{
 		WorldPosition += Vector3.Up * height * M;
-		Mover.Drop( speed * M );
+		Mover.Drop( speed * M, true );
 		Show( loop );
 		for ( float t = 0; t < 10 && !Mover.OnGround; t += Time.Delta ) { Mover.Move( 0 ); yield return null; }
 		if ( cue is not null ) Say( cue );

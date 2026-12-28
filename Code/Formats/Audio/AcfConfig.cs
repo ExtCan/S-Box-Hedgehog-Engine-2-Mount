@@ -61,7 +61,7 @@ public sealed class AcfConfig
 	public IReadOnlyList<AcfDspSetting> DspSettings => dspSettings;
 	public IReadOnlyList<AcbGraph> Graphs => graphs;
 
-	/// <summary>Bus names for type-8 (bus send) AISAC graphs: GraphTypeIndexes → BusNameTable [U].</summary>
+	/// <summary>Bus names for type-8 (bus send) AISAC graphs: GraphTypeIndexes → BusNameTable (unverified).</summary>
 	public IReadOnlyList<string> AisacGraphBuses => aisacGraphBuses;
 
 	public CriUtfTable Header { get; }

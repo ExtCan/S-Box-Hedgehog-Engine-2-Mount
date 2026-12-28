@@ -203,7 +203,9 @@ public sealed class ChaosFly : ChaosCreature
 	async void Give( string settings )
 	{
 		var way = Rotation.FromYaw( Game.Random.Float( 360 ) );
-		if ( await NpcFiles.Spawn( Mount, Scene, "chaosflycell", new Transform( Middle + way.Forward * M, way ), settings ) is { } cell ) cells.Add( cell );
+		// Cells of one that a save leaves out are left out with it.
+		bool unsaved = GameObject.Flags.Contains( GameObjectFlags.NotSaved );
+		if ( await NpcFiles.Spawn( Mount, Scene, "chaosflycell", new Transform( Middle + way.Forward * M, way ), settings, c => { if ( unsaved ) c.GameObject.Flags |= GameObjectFlags.NotSaved; } ) is { } cell ) cells.Add( cell );
 	}
 }
 

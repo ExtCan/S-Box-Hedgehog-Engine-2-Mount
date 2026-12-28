@@ -257,13 +257,18 @@ float CombineAlpha( float t, float a, float b, float4 how )
 		float2 halfTexel = g_vInvViewportSize * 0.5;
 		static const float steps[8] = { 0.05, 0.03, 0.02, 0.01, -0.01, -0.02, -0.03, -0.05 };
 		float3 behind = 0;
-		int reads = e.Distortion.w > 0 ? 8 : 1;
+		int reads = e.Distortion.w > 0 ? 8 : 1, good = 0;
 		for ( int n = 0; n < reads; n++ )
 		{
 			float2 from = clamp( at + shift * (reads == 1 ? 1 : steps[n]), halfTexel, 1.0 - halfTexel );
-			behind += g_tFrameBufferCopyTexture.SampleLevel( g_sBilinearClamp, from * g_vFrameBufferCopyRectangle.zw, 0 ).rgb;
+			float3 read = g_tFrameBufferCopyTexture.SampleLevel( g_sBilinearClamp, from * g_vFrameBufferCopyRectangle.zw, 0 ).rgb;
+			// The engine leaves the copy black where a particle covers only part of a pixel
+			if ( !any( read > 0 ) ) continue;
+			behind += read;
+			good++;
 		}
-		first = float4( behind / reads, 1 );
+		if ( good == 0 ) discard;
+		first = float4( behind / good, 1 );
 	}
 #else
 	first = Read( e.Textures.x, address % 9, uv + bend, dx0, dy0 );

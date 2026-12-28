@@ -69,7 +69,7 @@ sealed class ObjectFiles( He2Mount host, Func<string, string> model, Func<string
 
 /// <summary>
 /// Which models an object of the game consists of, by class and settings. Model names and the choices between them are the
-/// ones the game's own code builds; the notes in .research/objects say where each comes from.
+/// ones the game itself uses for them.
 /// </summary>
 static class ObjectLooks
 {
@@ -286,7 +286,7 @@ static class ObjectLooks
 			case "SpearSwitch": Add( "cmn_obj_spearswitch" ); break;
 			case "WhiteSpaceSpearSwitch": Add( "w09_obj_speardoor_switch" ); break;
 			case "SpearTarget": Add( "cmn_obj_chaossprobj" ); break;
-			case "AmoebaTarget": Add( "cmn_obj_amebaobj" ); break;
+			case "AmoebaTarget" or "AmoebaTargetGenerator" or "AmoebaBlockGenerator": Add( "cmn_obj_amebaobj" ); break;
 			case "DSurfSpinBreak": Add( "cmn_brk_surfspinbox" ); break;
 			case "CollectionBoxGear": Add( "cmn_obj_gearkey" + (p.Is( "visual", "Blue" ) ? "b" : p.Is( "visual", "Green" ) ? "g" : "y") ); break;
 			case "TimeRecover" or "WhiteSpaceClock":

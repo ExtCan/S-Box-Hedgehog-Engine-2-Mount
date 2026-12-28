@@ -112,6 +112,8 @@ public sealed class Beeton : HedgehogEnemy
 				yield return Wander( "", 0, "", P.Number( "SerchMoveSpeed" ), Turning, "idle_fly_loop", "idle_fly_loop" );
 				continue;
 			}
+			// Its mouth hangs below it: put down on a floor it would fire into the ground.
+			yield return Rise( 1.5f );
 			yield return Stand( "attack_start", Turning, 1.5f );
 			Show( "attack_ready_loop" );
 			Say( "enm_beeton_charge" );

@@ -120,10 +120,10 @@ sealed class EnemyShot : Component
 		{
 			var attack = NpcFiles.Attack( kind.Attack );
 			var hurt = new HashSet<GameObject>();
-			if ( struck.IsValid() && by.Harms( struck.Root ) && hurt.Add( struck.Root ) ) EnemyHits.Hit( by, struck.Root, attack, WorldPosition - velocity.Normal * M, by.DamagePerPoint );
+			if ( EnemyHits.Victim( struck ) is { } direct && by.Harms( direct ) && hurt.Add( direct ) ) EnemyHits.Hit( by, direct, attack, WorldPosition - velocity.Normal * M, by.DamagePerPoint );
 			if ( kind.Blast > 0 )
 				foreach ( var other in Scene.FindInPhysics( new Sphere( WorldPosition, kind.Blast * M ) ) )
-					if ( by.Harms( other.Root ) && hurt.Add( other.Root ) ) EnemyHits.Hit( by, other.Root, attack, WorldPosition, by.DamagePerPoint );
+					if ( EnemyHits.Victim( other ) is { } near && by.Harms( near ) && hurt.Add( near ) ) EnemyHits.Hit( by, near, attack, WorldPosition, by.DamagePerPoint );
 		}
 		GameObject.Destroy();
 	}

@@ -36,7 +36,7 @@ public sealed class GunHelicopter : HedgehogEnemy
 				if ( attacksOnTheWay && shot && Target.IsValid() ) { shot = MathF.Max( P.Number( "attackCannonCycleTime" ), 0.5f ); Launch(); }
 				yield return null;
 			}
-			if ( Marker.IsValid() ) { GameObject.Destroy(); yield break; }
+			if ( Marker.IsValid() ) { Marker.Gone(); GameObject.Destroy(); yield break; }
 			Post = WorldTransform;
 		}
 		while ( true )

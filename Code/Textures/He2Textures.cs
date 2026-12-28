@@ -37,22 +37,32 @@ public abstract partial class He2Mount
 /// memory; cubes, arrays and volumes are handed over whole. Reading runs on a worker, so many textures can load at once.
 /// The texture itself is made on the main thread: the engine lists every named resource in a dictionary it doesn't lock,
 /// and two threads adding to it break it for good.
+/// <para>
+/// It is named by this loader's path, which is what a saved scene or prefab writes down and finds again in a later session,
+/// and made anew each time (see <see cref="He2Mount.TextureName"/>). A texture that can't be read is null, so whatever
+/// uses it does without.
+/// </para>
 /// </summary>
 sealed class He2TextureLoader( PacEntry entry ) : ResourceLoader<He2Mount>
 {
 	protected override async Task<object> LoadAsync()
 	{
-		var host = Host;
-		var name = host.TextureName( MountPaths.Of( entry, "" ) );
-		var levels = await GameTask.RunInThreadAsync( () => He2Textures.OpenLevels( host, entry ) );
-		if ( levels != null )
+		// Not thrown on: the engine would hand the exception to every material that waits for the same texture
+		try
 		{
+			var host = Host;
+			var levels = await GameTask.RunInThreadAsync( () => He2Textures.OpenLevels( host, entry ) );
+			var data = levels is null ? await GameTask.RunInThreadAsync( () => He2Textures.Decode( host, entry ) ) : null;
 			await GameTask.MainThread();
-			return He2Textures.Create( levels, name );
+			// The game was switched off meanwhile: a texture made now would take the name of the next mount's
+			if ( IsShutdown ) return null;
+			return levels is null ? He2Textures.Create( data, Path ) : He2Textures.Create( levels, Path );
 		}
-		var data = await GameTask.RunInThreadAsync( () => He2Textures.Decode( host, entry ) );
-		await GameTask.MainThread();
-		return He2Textures.Create( data, name );
+		catch ( Exception e ) when ( e is not OperationCanceledException )
+		{
+			Log.Warning( $"{Path}: {e.GetType().Name}: {e.Message}" );
+			return null;
+		}
 	}
 }
 
@@ -104,7 +114,7 @@ static class He2Textures
 	{
 		if ( !Enum.TryParse<ImageFormat>( levels.Format.SboxImageFormat(), out var format ) )
 			throw new NotSupportedException( $"{name}: s&box has no image format for {levels.Format}" );
-		var texture = Texture.Create( levels.Width, levels.Height, format ).WithName( name ).WithAnonymous( false ).WithStaticUsage()
+		var texture = Texture.Create( levels.Width, levels.Height, format ).WithName( name ).WithAnonymous( true ).WithStaticUsage()
 			.WithMips( levels.MipCount ).WithMipSource( levels.MipCount, request => Fill( levels, request ) ).Finish();
 		levels.DropSmall();
 		return texture;
@@ -125,8 +135,7 @@ static class He2Textures
 	}
 
 	/// <summary>
-	/// A texture with a name of its own, because materials find their textures again by name when a shader reloads. Main
-	/// thread only.
+	/// A texture that can be found by its name: by a saved scene, and by materials when a shader reloads. Main thread only.
 	/// </summary>
 	public static Texture Create( TextureUploadData data, string name )
 	{
@@ -137,13 +146,13 @@ static class He2Textures
 		return data.Kind switch
 		{
 			TextureKind.Cube => Texture.CreateCube( data.Width, data.Height, format )
-				.WithName( name ).WithAnonymous( false ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
+				.WithName( name ).WithAnonymous( true ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
 			TextureKind.Array => Texture.CreateArray( data.Width, data.Height, data.Slices, format )
-				.WithName( name ).WithAnonymous( false ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
+				.WithName( name ).WithAnonymous( true ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
 			TextureKind.Volume => Texture.CreateVolume( data.Width, data.Height, data.Depth, format )
-				.WithName( name ).WithAnonymous( false ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
+				.WithName( name ).WithAnonymous( true ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
 			_ => Texture.Create( data.Width, data.Height, format )
-				.WithName( name ).WithAnonymous( false ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
+				.WithName( name ).WithAnonymous( true ).WithStaticUsage().WithMips( data.MipCount ).WithData( data.Data ).Finish(),
 		};
 	}
 }

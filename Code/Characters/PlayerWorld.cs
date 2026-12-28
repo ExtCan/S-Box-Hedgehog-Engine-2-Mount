@@ -41,7 +41,7 @@ sealed class PlayerWorld( PlayableCharacter owner ) : IMotionWorld
 			Point = MotionSpace.Metres( trace.HitPosition ),
 			Normal = MotionSpace.Axes( trace.Normal ),
 		};
-		if ( StageGround.Read( trace, out var surface ) ) hit.Flags = (GroundFlags)(surface.Value & 0xFFFFFF);
+		if ( StageSurfaces.Read( trace, out var surface ) ) hit.Flags = (GroundFlags)(surface.Value & 0xFFFFFF);
 		if ( trace.Collider.IsValid() ) hit.Velocity = MotionSpace.Metres( trace.Collider.GetVelocityAtPoint( trace.HitPosition ) );
 		return hit;
 	}
@@ -66,7 +66,7 @@ sealed class PlayerWorld( PlayableCharacter owner ) : IMotionWorld
 	{
 		var down = -MotionSpace.Direction( normal );
 		var trace = owner.Scene.Trace.Ray( owner.Middle, owner.Middle + down * 0.8f * He2Space.Scale ).IgnoreGameObjectHierarchy( owner.GameObject ).WithCollisionRules( owner.Tags ).Run();
-		return StageGround.Read( trace, out var surface ) ? surface.Material : CollisionMaterial.None;
+		return StageSurfaces.Read( trace, out var surface ) ? surface.Material : CollisionMaterial.None;
 	}
 
 	/// <summary>Gives loose things he ran into a push, as his body would.</summary>

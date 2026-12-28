@@ -118,7 +118,7 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 	/// <summary>The settings most placements of this kind have in its stage, without what ties them to that place. Any thread.</summary>
 	string Usual( He2Mount host )
 	{
-		if ( kind.Class is null ) return "";
+		if ( kind.Class is null || kind.Stage is null ) return "";
 		NpcFiles.Config( host, kind.Config );
 		var layers = host.Library.Get( $"gedit/{kind.Stage}_gedit" )?.OfExtension( "gedit" ).ToList() ?? new();
 		var set = ObjectWorldSet.Read( layers, SxsgTemplates.Get(), ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );

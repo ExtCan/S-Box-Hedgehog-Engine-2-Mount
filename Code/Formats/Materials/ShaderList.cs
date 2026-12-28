@@ -16,7 +16,7 @@ using System.IO;
 /// Entry (0x10): s64 typeOffset, s64 valueOffset             e.g. VertexShader=Vanish_dpnam, CustomTransform=1
 /// </code>
 /// An input's slot is the pixel-shader interpolant that carries the texture's UVs, not a vertex UV set: slot 0 =
-/// TEXCOORD0.xy, 1 = TEXCOORD1.xy, 2 = TEXCOORD1.zw (material.md 3.1, measured on every PS). The engine routes the
+/// TEXCOORD0.xy, 1 = TEXCOORD1.xy, 2 = TEXCOORD1.zw (measured on every pixel shader). The engine routes the
 /// vertex UV set named by the material texture's texcoordIndex into that interpolant, so a port samples each texture
 /// with UV[texcoordIndex]. Shaders with no inputs pick UVs in the pixel shader through <c>TexcoordIndex_&lt;tex&gt;</c>.
 /// The input names are not authoritative (Ring_dd lists a <c>diffuse1</c> its PS does not have): the PS texture names
@@ -66,7 +66,7 @@ public sealed class ShaderList
 		return null;
 	}
 
-	/// <summary>The interpolant a shader-list slot maps to (material.md 3.1), e.g. "TEXCOORD1.zw"; null if unknown.</summary>
+	/// <summary>The interpolant a shader-list slot maps to, e.g. "TEXCOORD1.zw"; null if unknown.</summary>
 	public static string InterpolantOfSlot( int slot ) => slot switch
 	{
 		0 => "TEXCOORD0.xy",
@@ -87,8 +87,9 @@ public sealed class ShaderList
 		long inputsOffset = BitConverter.ToInt64( d, b + 8 );
 		int inputCount = BitConverter.ToInt32( d, b + 0x10 );
 		uint reserved14 = BitConverter.ToUInt32( d, b + 0x14 );
-		var inputs = new List<ShaderListInput>( Math.Max( 0, inputCount ) );
+		// Checked first: a damaged count must not decide how much memory the list reserves
 		Check( d, b, inputsOffset, inputCount, "input" );
+		var inputs = new List<ShaderListInput>( inputCount );
 		for ( int i = 0; i < inputCount; i++ )
 		{
 			int p = b + (int)inputsOffset + i * 16;

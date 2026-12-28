@@ -18,8 +18,10 @@ public sealed partial class PlayableCharacter
 	void MakeBody()
 	{
 		Body = Make( GameObject, "Character", Character );
-		// Named after him: chr_shadow rolls up into chr_shadowspin.
-		if ( Host.GetByPath( Host.Asset( Character + "spin.vmdl" ) ) is not null ) Ball = Make( Body, "Ball", Character + "spin" );
+		// Named after him: chr_shadow rolls up into the model chr_shadowspin, moved by the machine chr_shadow_spin.
+		if ( Host.GetByPath( Host.Asset( Character + "spin.vmdl" ) ) is null ) return;
+		Ball = Make( Body, "Ball", Character + "spin" );
+		Ball.GetComponent<HedgehogAnimator>().Machine = NameOf( Character ) + "_spin";
 	}
 
 	GameObject Make( GameObject parent, string name, string model )
@@ -76,8 +78,18 @@ public sealed partial class PlayableCharacter
 		Body.WorldPosition = Middle - shownUp * FeetBelow;
 		Body.WorldRotation = Rotation.LookAt( shownFacing, shownUp );
 		if ( !IsProxy ) Animate();
-		if ( Ball.IsValid() ) Ball.Enabled = Rolled;
+		if ( Ball.IsValid() && Ball.Enabled != Rolled ) Roll( Rolled );
 		ShowEffects();
+	}
+
+	/// <summary>Shows or hides him as a ball: a model of its own, with the effect its states start around it.</summary>
+	void Roll( bool on )
+	{
+		Ball.Enabled = on;
+		// Every time from the beginning, not from where the last roll would be by now.
+		if ( on ) rolling?.SetState( "SPINJUMP", restart: true );
+		// Left in place, the last roll's effects would all start over together with the next one.
+		else foreach ( var old in Ball.GetComponentsInChildren<HedgehogEffect>( true ).ToArray() ) old.GameObject.Destroy();
 	}
 
 	/// <summary>True while the graph shows him as a ball.</summary>
@@ -135,7 +147,7 @@ public sealed partial class PlayableCharacter
 	{
 		foreach ( var part in GameObject.GetComponentsInChildren<ModelRenderer>() )
 		{
-			if ( part.SceneObject is not { RenderingEnabled: true } drawn || Body.IsValid() && part.GameObject.IsDescendant( Body ) || part.GameObject == Body ) continue;
+			if ( part.SceneObject is not { RenderingEnabled: true } drawn || Body.IsValid() && (part.GameObject == Body || Body.IsDescendant( part.GameObject )) ) continue;
 			drawn.RenderingEnabled = false;
 			hidden.Add( part );
 		}

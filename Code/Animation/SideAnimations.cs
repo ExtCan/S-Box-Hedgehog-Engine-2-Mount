@@ -45,7 +45,7 @@ sealed class SideAnimations( SkinnedModelRenderer renderer ) : IDisposable
 		if ( group < 0 ) return;
 		// The choice that shows the part is the first one, except for parts that start hidden.
 		var name = renderer.Model.Parts.All.First( p => p.Index == group ).Name;
-		int choice = visible == He2Models.StartsHidden( name ) ? 1 : 0;
+		int choice = visible == He2Models.StartsHidden( name, renderer.Model.Parts.All.Select( p => p.Name ) ) ? 1 : 0;
 		if ( renderer.GetBodyGroup( group ) != choice ) renderer.SetBodyGroup( group, choice );
 		changed = true;
 	}

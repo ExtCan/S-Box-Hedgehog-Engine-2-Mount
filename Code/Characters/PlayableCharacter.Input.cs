@@ -25,7 +25,7 @@ public sealed partial class PlayableCharacter
 	/// <summary>Gives the old body back.</summary>
 	internal const string LeaveAction = "Drop", LeaveActionGamepad = "Flashlight";
 
-	MotionButtons down, tapped;
+	MotionButtons down, tapped, pressed;
 	Vector2 stick;
 
 	/// <summary>
@@ -35,19 +35,22 @@ public sealed partial class PlayableCharacter
 	internal void SampleInput()
 	{
 		if ( IsProxy || motion is null ) return;
-		(down, stick) = (MotionButtons.None, default);
-		// In a menu, or sitting somewhere.
+		(down, pressed, stick) = (MotionButtons.None, MotionButtons.None, default);
+		// In a menu.
 		if ( !Controller.UseInputControls ) return;
 		bool pad = Input.UsingController;
+		// Flying about or sitting somewhere, the keys belong to that: a seat is left with Use. Only his own way out stays.
+		bool away = Controller.Mode != this;
 		foreach ( var control in Controls )
 		{
+			if ( away ) break;
 			var action = pad ? control.Gamepad : control.Keyboard;
 			if ( Input.Down( action, false ) ) down |= control.Button;
-			if ( Input.Pressed( action ) ) tapped |= control.Button;
+			if ( Input.Pressed( action ) ) (tapped, pressed) = (tapped | control.Button, pressed | control.Button);
 			// Looking at something that can be used, the key is for that.
 			if ( action != "Use" || Controller.Hovered is null ) Input.Clear( action );
 		}
-		stick = Input.AnalogMove;
+		if ( !away ) stick = Input.AnalogMove;
 		if ( Input.Pressed( pad ? LeaveActionGamepad : LeaveAction ) )
 		{
 			Input.Clear( pad ? LeaveActionGamepad : LeaveAction );
@@ -57,7 +60,7 @@ public sealed partial class PlayableCharacter
 
 	MotionInput ReadInput()
 	{
-		var held = down | tapped;
+		var held = (down | tapped) & ~banned;
 		tapped = MotionButtons.None;
 		return new MotionInput { Stick = Aim(), Held = held };
 	}

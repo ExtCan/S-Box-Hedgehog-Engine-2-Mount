@@ -6,7 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 
 /// <summary>
-/// A texture's pixel data in the order s&amp;box's texture builders take it (notes/sbox-api.md d.1): the smallest mip
+/// A texture's pixel data in the order s&amp;box's texture builders take it: the smallest mip
 /// first; inside each mip, every array slice / cube face together, in DDS order (cube faces +X, -X, +Y, -Y, +Z, -Z,
 /// which is Vulkan's); a volume mip holds its depth slices front to back. Made by <see cref="TextureUpload.Build"/>.
 /// <para>
@@ -17,7 +17,7 @@ using System.IO;
 /// by <see cref="Kind"/>, then <c>.WithMips( MipCount ).WithData( Data )</c>. Partial chains (587 SxSG textures stop
 /// before 1x1) keep their stored mip count. <see cref="IsSrgb"/> marks the one BC7_UNORM_SRGB volume: s&amp;box has no
 /// sRGB image formats, so the shader decodes it (<c>[Srgb]</c> read); every other SxSG texture is UNORM and the HE2
-/// shaders apply their own pow 2.2 to albedo (notes/material.md section 2).
+/// shaders apply their own pow 2.2 to albedo.
 /// </para>
 /// </summary>
 public sealed class TextureUploadData

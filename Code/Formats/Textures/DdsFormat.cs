@@ -8,7 +8,7 @@ using System;
 /// code a DX10 header stores. <see cref="DdsFile"/> maps legacy headers (FourCC strings, numeric D3DFMT FourCCs,
 /// RGB/luminance masks) to the same values.
 /// <para>
-/// Shadow Generations uses (notes/ntsp.md section 5): BC1, BC3, BC4, BC5, BC6H_UF16, BC6H_SF16, BC7, BC7_UNORM_SRGB
+/// Shadow Generations uses: BC1, BC3, BC4, BC5, BC6H_UF16, BC6H_SF16, BC7, BC7_UNORM_SRGB
 /// (one volume), R16G16B16A16_FLOAT, R32G32B32A32_FLOAT, R32_FLOAT, R16G16_FLOAT, R8_UNORM (legacy L8), B8G8R8A8_UNORM and
 /// R8G8B8A8_UNORM. Everything is UNORM except the one BC7_UNORM_SRGB; no SNORM, BC2 or typeless format occurs.
 /// </para>

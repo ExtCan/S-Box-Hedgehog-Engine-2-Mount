@@ -53,6 +53,8 @@ public sealed class EnemySpawner : StageGimmick
 	internal void Look( List<Vector3> players )
 	{
 		if ( loading || !Active ) return;
+		// Still remembered but gone: somebody else removed it, as with a remover tool. That counts as beaten.
+		if ( Living is not null && !Living.IsValid() ) Beaten();
 		if ( beaten )
 		{
 			if ( Time.Now < backAt ) return;
@@ -79,6 +81,8 @@ public sealed class EnemySpawner : StageGimmick
 			var made = await NpcFiles.Spawn( NpcFiles.Mount, Scene, Kind, WorldTransform.WithScale( 1 ), GetComponent<StageObject>().Parameters, npc =>
 			{
 				if ( npc is HedgehogEnemy enemy ) enemy.Marker = this;
+				// A saved game keeps the place only, which makes its enemy anew.
+				npc.GameObject.Flags |= GameObjectFlags.NotSaved;
 			} );
 			// The stage may have been left, or the player gone, in the meantime.
 			if ( !this.IsValid() || !Active ) { if ( made.IsValid() ) made.GameObject.Destroy(); return; }
@@ -118,6 +122,13 @@ public sealed class EnemySpawner : StageGimmick
 
 	/// <summary>Classes that have no switch for coming back: they do when their time isn't -1.</summary>
 	static readonly HashSet<string> TimeDecides = ["Comet", "CoreMacho", "EggFlapper", "EggGuardian", "Flash", "GunHelicopterBig", "GunHelicopterSmall", "Salvo", "Soldier"];
+
+	/// <summary>Its enemy went away by itself, at the end of its path: nothing follows, and the stage isn't told.</summary>
+	internal void Gone()
+	{
+		Living = null;
+		(beaten, backAt) = (true, float.MaxValue);
+	}
 
 	/// <summary>Its enemy was beaten: tells the stage, and counts the time until the next one if there is one.</summary>
 	internal void Beaten()

@@ -31,13 +31,16 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 	[Property] public float PieceGravity { get; set; } = 10;
 	[Property] public float PieceImpulse { get; set; } = 0.5f;
 
+	/// <summary>Seconds after which a broken one is whole again; not above zero: never.</summary>
+	[Property] public float Respawn { get; set; }
+
 	public bool Broken { get; private set; }
-	float breakAt = float.PositiveInfinity;
+	float breakAt = float.PositiveInfinity, backAt = float.PositiveInfinity, whole;
 
 	/// <summary>An effect of the game that goes with the pieces.</summary>
 	[Property] public string Effects { get; set; }
 
-	internal override bool Busy => !float.IsPositiveInfinity( breakAt );
+	internal override bool Busy => !float.IsPositiveInfinity( breakAt ) || !float.IsPositiveInfinity( backAt );
 
 	void IDamageable.OnDamage( in DamageInfo damage )
 	{
@@ -50,7 +53,9 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 		if ( collision.Other.GameObject.GetComponentInParent<StageDebris>().IsValid() ) return;
 		var speed = collision.Contact.Speed.Length;
 		var who = StageActor.Of( collision.Other.GameObject );
-		if ( who is not null && OnTouch || who is not null && speed >= ImpactSpeed && OnStep <= 0 ) Break( collision.Other.GameObject.WorldPosition );
+		// A hit does as much harm as it has metres per second: boxes burst at once, a wall takes more than one throw.
+		if ( who is not null && speed >= ImpactSpeed && OnStep <= 0 ) Health -= speed / M;
+		if ( who is not null && (OnTouch || Health <= 0) ) Break( collision.Other.GameObject.WorldPosition );
 		else if ( who is not null && OnStep > 0 && float.IsPositiveInfinity( breakAt ) ) breakAt = Time.Now + OnStep;
 	}
 
@@ -70,9 +75,15 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 		if ( signal == StageSignal.Finish || signal == StageSignal.On && OnStep > 0 ) breakAt = Time.Now + (signal == StageSignal.On ? P.Number( "waitlTimeEvent" ) : 0);
 	}
 
+	protected override void Begin() => whole = Health;
+
 	protected override void OnFixedUpdate()
 	{
 		if ( Time.Now >= breakAt ) Break( WorldPosition + Vector3.Up );
+		if ( Time.Now < backAt ) return;
+		backAt = float.PositiveInfinity;
+		(Broken, Health) = (false, whole);
+		Show( true );
 	}
 
 	/// <summary>Bursts, away from a point in the world.</summary>
@@ -81,6 +92,7 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 		if ( Broken || IsProxy ) return;
 		Broken = true;
 		breakAt = float.PositiveInfinity;
+		if ( Respawn > 0 ) backAt = Time.Now + Respawn;
 		StageSounds.Play( GameObject, Cue );
 		Effect( Effects );
 		_ = Burst( from );
@@ -92,9 +104,14 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 	async Task Burst( Vector3 from )
 	{
 		if ( string.IsNullOrEmpty( Pieces ) ) return;
-		var stem = Pieces.Replace( ".vmdl", "_brk" );
+		var stem = Pieces.Replace( ".vmdl", "" );
 		var place = WorldTransform;
 		var mount = Sandbox.Mounting.Directory.Get( "shadowgenerations" );
+		// Scaffolds come in several heights and bridges in several kinds; those share one set of pieces, named without that part.
+		int cut = stem.LastIndexOf( '_' );
+		var last = stem[(cut + 1)..];
+		if ( mount?.GetByPath( $"{stem}_brkA.vmdl" ) is null && cut > 0 && last.Length > 1 && char.IsDigit( last[0] ) ) stem = stem[..cut];
+		stem += "_brk";
 		for ( char letter = 'A'; letter <= 'Z'; letter++ )
 		{
 			if ( mount?.GetByPath( $"{stem}{letter}.vmdl" ) is not { } loader || await loader.GetOrCreate() is not Model model ) break;

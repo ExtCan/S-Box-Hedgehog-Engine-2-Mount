@@ -25,7 +25,10 @@ public sealed class CuePlayback : IValid
 
 	readonly List<Part> parts = new();
 	readonly Dictionary<int, float> controls = new();
-	readonly CuePlace place;
+	CuePlace place;
+	readonly CuePlace asked;    // the place as it was asked for, for the cue that plays at this one's end
+	readonly Scene scene;       // where the voices are made: the scene of what the cue plays on
+	GameObject anchor;          // stands in for a target when a cue repeats without end
 	readonly float fadeIn;
 	readonly bool music;
 	double began = -1;
@@ -62,7 +65,8 @@ public sealed class CuePlayback : IValid
 		Mount = mount;
 		Plan = plan;
 		Volume = volume;
-		this.place = place;
+		this.place = asked = place;
+		scene = place.Target.IsValid() ? place.Target.Scene : Game.ActiveScene;
 		this.fadeIn = fadeIn;
 		this.music = music;
 
@@ -86,6 +90,13 @@ public sealed class CuePlayback : IValid
 				Left = voice.RepeatPeriodMs <= 0 ? 1 : voice.RepeatCount < 0 ? -1 : voice.RepeatCount + 1,
 			} );
 		}
+		// Repeats without end would go on in the next scene: an object of this one goes away with it and takes them along
+		if ( place.Target is null && scene.IsValid() && parts.Any( p => p.Left < 0 ) )
+		{
+			using ( scene.Push() ) anchor = new GameObject( true, $"cue {plan.Name}" ) { Flags = GameObjectFlags.Hidden | GameObjectFlags.NotSaved, WorldPosition = place.Offset };
+			this.place.Target = anchor;
+			this.place.Offset = default;
+		}
 	}
 
 	/// <summary>Sets one of the cue's own controls (speed of a rail grind, height of a wind noise...), usually 0..1.</summary>
@@ -100,7 +111,13 @@ public sealed class CuePlayback : IValid
 			foreach ( var part in parts ) if ( !CueWaves.IsStreamed( part.Voice ) ) _ = CueWaves.Get( Mount, part.Voice );
 			foreach ( var part in parts )
 			{
-				if ( CueWaves.IsStreamed( part.Voice ) ) part.Stream = await CueStream.Open( part.Voice, Mount.Sounds.Key );
+				if ( CueWaves.IsStreamed( part.Voice ) )
+				{
+					var opened = await CueStream.Open( part.Voice, Mount.Sounds.Key );
+					// Stopped while it opened: nothing else would close it
+					if ( over ) { opened.Close(); return; }
+					part.Stream = opened;
+				}
 				else part.File = await CueWaves.Get( Mount, part.Voice );
 			}
 			await GameTask.MainThread();
@@ -119,6 +136,7 @@ public sealed class CuePlayback : IValid
 	internal void Update( double now )
 	{
 		if ( over || began < 0 ) return;
+		if ( !scene.IsValid() ) { Drop(); return; }
 		if ( place.Target is not null && !place.Target.IsValid() && !Stopping ) Stop();
 		double time = now - began;
 		bool alive = false;
@@ -178,6 +196,8 @@ public sealed class CuePlayback : IValid
 	{
 		var (volume, pitch) = Now( part );
 		float delay = (float)Math.Max( 0, part.Next - time );
+		// A new handle belongs to whatever scene is active, and this runs from a loop of no scene in particular
+		using var pushed = scene.Push();
 		var handle = part.Stream is not null ? part.Stream.Play( volume * FadedIn( part, 0 ), pitch ) : Sound.PlayFile( part.File, volume, pitch, delay, FadeIn( part ) );
 		if ( !handle.IsValid() ) return;
 		if ( part.Stream is null && part.Voice.SeekMs > 0 ) handle.Time = part.Voice.SeekMs / 1000f;
@@ -207,15 +227,18 @@ public sealed class CuePlayback : IValid
 	/// Ends the cue: every voice fades over its own release, or over <paramref name="fade"/> seconds when given. Some cues
 	/// have another one that plays at their end (a door coming to rest); it starts now.
 	/// </summary>
-	public void Stop( float fade = -1 )
+	public void Stop( float fade = -1 ) => Stop( fade, endCues: true );
+
+	internal void Stop( float fade, bool endCues )
 	{
 		if ( over || Stopping ) return;
 		Stopping = true;
 		if ( began < 0 ) { Drop(); return; }
 		foreach ( var part in parts ) Release( part, fade );
+		if ( !endCues ) return;
 		foreach ( var action in Plan.StopActions )
 			if ( action.IsStartCue && Plan.Sheet.FindCue( action.TargetName ) is { } next )
-				He2Audio.Start( Mount, new AcbCueRef( Plan.Sheet, next ), place, Volume, 0 );
+				He2Audio.Start( Mount, new AcbCueRef( Plan.Sheet, next ), asked, Volume, 0 );
 	}
 
 	/// <summary>Ends it at once, without a fade.</summary>
@@ -225,10 +248,18 @@ public sealed class CuePlayback : IValid
 		over = true;
 		foreach ( var part in parts )
 		{
-			foreach ( var (handle, _) in part.Handles ) if ( handle.IsValid() ) handle.Stop( He2Sound.ShortestFade );
+			foreach ( var (handle, _) in part.Handles )
+			{
+				if ( !handle.IsValid() ) continue;
+				// A handle that is already fading ignores another Stop, and would sound on under a closed stream
+				if ( Stopping || part.Stopped ) handle.Finished = true;
+				else handle.Stop( He2Sound.ShortestFade );
+			}
 			part.Handles.Clear();
 			part.Stream?.Close();
 		}
+		anchor?.Destroy();
+		anchor = null;
 	}
 }
 

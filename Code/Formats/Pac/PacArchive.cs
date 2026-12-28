@@ -347,14 +347,25 @@ internal sealed class PacDirectory
 
 	// node (0x28): u64 name, u64 data, u64 childIndices, s32 parent, s32 global, s32 dataIndex, u16 childCount, u8 hasData, u8 bufStart.
 	// A data node has no fragment of its own: its key is its ancestors' fragments joined from the root down.
+	// Without recursion: a damaged archive's parents can run in a circle, and a stack overflow can't be caught.
 	static string FullName( byte[] d, int nodes, int index, string[] memo )
 	{
-		if ( index < 0 ) return "";
-		if ( memo[index] != null ) return memo[index];
-		int p = nodes + index * 0x28;
-		long name = (long)U64( d, p );
-		int parent = BinaryPrimitives.ReadInt32LittleEndian( d.AsSpan( p + 0x18 ) );
-		return memo[index] = FullName( d, nodes, parent, memo ) + (name != 0 ? CString( d, (int)name ) : "");
+		var path = new List<int>();
+		for ( int i = index; i >= 0 && memo[i] == null; i = BinaryPrimitives.ReadInt32LittleEndian( d.AsSpan( nodes + i * 0x28 + 0x18 ) ) )
+		{
+			if ( path.Count >= memo.Length ) throw new InvalidDataException( $"archive directory: node {index} is its own ancestor" );
+			path.Add( i );
+		}
+		if ( path.Count == 0 ) return index < 0 ? "" : memo[index];
+
+		int top = BinaryPrimitives.ReadInt32LittleEndian( d.AsSpan( nodes + path[^1] * 0x28 + 0x18 ) );
+		var full = top < 0 ? "" : memo[top];
+		for ( int k = path.Count - 1; k >= 0; k-- )
+		{
+			long name = (long)U64( d, nodes + path[k] * 0x28 );
+			memo[path[k]] = full += name != 0 ? CString( d, (int)name ) : "";
+		}
+		return full;
 	}
 
 	internal static uint U32( byte[] b, int o ) => BinaryPrimitives.ReadUInt32LittleEndian( b.AsSpan( o ) );

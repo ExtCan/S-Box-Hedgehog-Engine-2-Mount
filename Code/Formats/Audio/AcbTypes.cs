@@ -147,7 +147,7 @@ public sealed class AcbTrack
 	public override string ToString() => $"track #{Index} [{AcbCommand.Format( Events )}]";
 }
 
-/// <summary>One entry of Synth.ReferenceItems: kind 1 waveform, 2 synth, 3 sequence, 7 inside link to a sequence [D].</summary>
+/// <summary>One entry of Synth.ReferenceItems: kind 1 waveform, 2 synth, 3 sequence, 7 inside link to a sequence.</summary>
 public readonly struct AcbSynthItem
 {
 	public readonly int Kind;
@@ -251,7 +251,7 @@ public sealed class AcbAisac
 	public float DefaultControl { get; internal set; }
 	public IReadOnlyList<AcbGraph> Graphs { get; internal set; }
 
-	/// <summary>GraphTypeIndexes, one per graph: for bus-send graphs (type 8) probably the bus slot [U]; 0 everywhere in SxSG.</summary>
+	/// <summary>GraphTypeIndexes, one per graph: for bus-send graphs (type 8) probably the bus slot (unverified); 0 everywhere in SxSG.</summary>
 	public IReadOnlyList<int> GraphTypeIndexes { get; internal set; }
 
 	/// <summary>The control value when the game never sets it: the default if flagged, else 0.</summary>

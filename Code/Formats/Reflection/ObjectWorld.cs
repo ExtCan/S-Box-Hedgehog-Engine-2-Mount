@@ -539,7 +539,8 @@ public sealed class ObjectWorldSet
 			{
 				read[i] = ObjectWorld.Read( entries[i], templates );
 			}
-			catch ( Exception ex ) when ( ex is InvalidDataException or NotSupportedException )
+			// Whatever a damaged file throws (a cut one ends early), it costs only that file's layer
+			catch ( Exception ex )
 			{
 				failures[i] = $"{entries[i].Archive?.Key}:{entries[i].FileName}: {ex.Message}";
 			}

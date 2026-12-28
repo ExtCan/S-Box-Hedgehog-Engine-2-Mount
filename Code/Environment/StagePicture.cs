@@ -27,8 +27,8 @@ public sealed class StagePicture : BasePostProcess<StagePicture>
 
 	/// <summary>
 	/// What one unit of the stage's glow strength is worth on the exposed picture. The game adds the glow before it exposes, so
-	/// this is a usual exposure of its stages (their fixed exposures are 2^-3.5 to 2^-4.5). From which brightness on things
-	/// glow is only in its program; here it is white.
+	/// this is a usual exposure of its stages (their fixed exposures are 2^-3.5 to 2^-4.5). The stage's settings don't say
+	/// from which brightness on things glow; here it is white.
 	/// </summary>
 	[Property] public float GlowScale { get; set; } = 0.06f;
 
@@ -67,6 +67,8 @@ public sealed class StagePicture : BasePostProcess<StagePicture>
 		}
 
 		var measuredLight = Measure( look );
+		// Effects shaded without the stage's lights follow this brightness.
+		EffectLight.StageMeasured = measuredLight;
 		foreach ( var set in new[] { bright, Attributes } )
 		{
 			set.Set( "Measured", measuredLight );

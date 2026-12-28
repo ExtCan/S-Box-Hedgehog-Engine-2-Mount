@@ -24,7 +24,7 @@ sealed class StageScenery
 		Sandbox.Utility.Parallel.For( 0, clouds.Count, i =>
 		{
 			placed[i] = new();
-			foreach ( var instance in PointCloud.Read( clouds[i].Read() ).Instances )
+			foreach ( var instance in stage.Read( clouds[i], d => PointCloud.Read( d ) )?.Instances ?? [] )
 			{
 				var use = LevelResources.ModelUse( instance.ResourceName );
 				if ( use == PointCloudModelUse.Occluder ) continue;

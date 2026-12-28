@@ -8,7 +8,7 @@ using System.Numerics;
 
 /// <summary>
 /// Texture address mode of a material texture (<c>wrapU</c> / <c>wrapV</c> bytes). SxSG uses 0, 1 and 2 (repeat on
-/// 14,687 of 14,928 textures, mirror 139+8, clamp 92+2); 3 and 4 are named after SharpNeedle / he2model.py (unverified).
+/// 14,687 of 14,928 textures, mirror 139+8, clamp 92+2); 3 and 4 are named after SharpNeedle (unverified).
 /// </summary>
 public enum TextureWrapMode : byte
 {
@@ -43,7 +43,7 @@ public enum MaterialBlendMode : byte
 /// +0x0C ptr textures        -> ptr[textureCount] -> Texture
 /// +0x10 u8  alphaThreshold  128 in 4,469 files (112, 0, 255 otherwise)
 /// +0x11 u8  noBackFaceCulling (1 = double-sided)
-/// +0x12 u8  blendMode       0 normal, 1 additive, 2 multiply [U]
+/// +0x12 u8  blendMode       0 normal, 1 additive, 2 multiply (unverified)
 /// +0x13 u8  reserved        always 0
 /// +0x14 u8  floatParamCount   +0x15 u8 intParamCount (always 0)   +0x16 u8 boolParamCount   +0x17 u8 textureCount
 /// +0x18 ptr floatParams     -> ptr[] -> Param (values float4[count])
@@ -54,7 +54,7 @@ public enum MaterialBlendMode : byte
 ///                 ptr type ("diffuse", "specular", "normal", "emission", "transparency", "reflection", ...)
 /// </code>
 /// Data versions 1 and 2 (HE1-era) name an external texset instead (+0x08 ptr texsetName; v2 adds +0x0C ptr
-/// textureNames and has no texture array); that branch follows he2model.py and is untested (no SxSG, Frontiers or
+/// textureNames and has no texture array); that branch is untested (no SxSG, Frontiers or
 /// Forces file uses it). SCA parameters are the leaves of <c>Material/SCAParam</c> (8-character name, u32 value).
 /// Values are returned exactly as stored; parameters holding positions or planes (e.g. <c>ClippingPlane</c>,
 /// <c>MirrorPlane</c>, <c>DirectionParam</c>) are in HE2 space (Y-up, metres).
@@ -194,7 +194,7 @@ public sealed class MaterialFile
 	/// <summary>
 	/// Reads a material and checks that the layout accounts for the whole data block: every non-zero byte between the
 	/// root struct and the offset table belongs to a parsed structure, and the pointers followed are exactly the
-	/// offset table's entries. Used by the corpus scan; normal loads use <see cref="Read(byte[], string)"/>.
+	/// offset table's entries. For checking the reader against whole games; normal loads use <see cref="Read(byte[], string)"/>.
 	/// </summary>
 	public static MaterialFile ReadChecked( byte[] data, string name, out MaterialLayoutCheck check )
 	{
@@ -530,7 +530,7 @@ public sealed class MaterialBoolParameter : MaterialParameter
 
 /// <summary>
 /// A <c>Material/SCAParam</c> leaf: 8-character name and a u32. Known: VatVolum (VAT volume), MaxAniso (1/2), TrnsPrio
-/// (signed sort priority), UsePrior (1), MipBias (float bits), TrnsType (1 billboard [U]), VertSnap (1).
+/// (signed sort priority), UsePrior (1), MipBias (float bits), TrnsType (1 billboard, unverified), VertSnap (1).
 /// </summary>
 public sealed class MaterialScaParameter
 {

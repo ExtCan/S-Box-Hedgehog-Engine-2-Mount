@@ -15,7 +15,7 @@ public enum MoveState
 /// <summary>
 /// How Shadow moves: one <see cref="Step"/> takes what the player asks for and a time, and leaves the new place, velocity,
 /// direction and state here. The world is reached through <see cref="IMotionWorld"/> only, so the same input always gives
-/// the same result. Metres, seconds and the game's axes. Where the rules come from: notes/player-motion.md.
+/// the same result. Metres, seconds and the game's axes. The rules are the game's; what had to be estimated says so.
 /// </summary>
 public sealed partial class ShadowMotion
 {
@@ -24,9 +24,9 @@ public sealed partial class ShadowMotion
 
 	/// <summary>The game's pull in the air unless a move brings its own (exe, reset of the gravity controller).</summary>
 	const float AirGravity = 35;
-	/// <summary>The pull along slopes for someone running (exe).</summary>
+	/// <summary>The pull along slopes for someone running (from the game's program).</summary>
 	const float SlopeGravity = 10;
-	/// <summary>How fast he straightens up to the ground, radians per second (exe); a jump is quicker.</summary>
+	/// <summary>How fast he straightens up to the ground, radians per second (from the game's program); a jump is quicker.</summary>
 	const float UpTurn = 4 * MathF.PI, UpTurnJump = 10 * MathF.PI;
 	/// <summary>Cosine of 50°, the most the ground may bend in one step (common.movableMaxSlope).</summary>
 	readonly float maxBend;
@@ -51,6 +51,8 @@ public sealed partial class ShadowMotion
 	SurfaceHit wall;
 	bool moved, touchedWall, ignoreSlope, airBoostUsed, dashUsed, doubleJumpUsed;
 	float noControl, sinceGround, sinceLanding, steepTime;
+	/// <summary>Seconds he has hung still in a fall, held up by something that isn't ground.</summary>
+	float propped;
 	int toldEvents;
 
 	public ShadowMotion( ShadowRules rules, IMotionWorld world )
@@ -71,6 +73,9 @@ public sealed partial class ShadowMotion
 
 	/// <summary>The line of a side-view section he is kept on, or null in the open.</summary>
 	public IMotionPath SidePath { get; set; }
+
+	/// <summary>True while a stage runs him along a path of its own: its loops count, marked or not.</summary>
+	public bool Led { get; set; }
 
 	/// <summary>The soles of his feet.</summary>
 	public Vector3 Position => centre - up * (Radius + Skin);
@@ -189,6 +194,7 @@ public sealed partial class ShadowMotion
 	{
 		State = state;
 		StateTime = 0;
+		propped = 0;
 		if ( action is not null ) Tell( MotionEventKind.Action, action );
 		if ( sound is not null ) Tell( MotionEventKind.Sound, sound );
 	}
@@ -245,9 +251,9 @@ public sealed partial class ShadowMotion
 		if ( (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) != 0 || Vector3.Dot( hit.Normal, from ) < maxBend ) return false;
 		float level = Vector3.Dot( hit.Normal, WorldUp );
 		if ( level >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians ) ) return true;
-		// Walls and ceilings only while running, and past 130° only where the stage says it is a loop.
+		// Walls and ceilings only while running, and past 130° only where the stage says it is a loop or leads him through one.
 		return State is not (MoveState.Stand or MoveState.Squat or MoveState.StompLand)
-			&& ((hit.Flags & GroundFlags.Loop) != 0 || level >= MathF.Cos( rules.Common.WallAngleMaxSlope * ToRadians ));
+			&& ((hit.Flags & GroundFlags.Loop) != 0 || Led || level >= MathF.Cos( rules.Common.WallAngleMaxSlope * ToRadians ));
 	}
 
 	bool CanLandOn( in SurfaceHit hit )

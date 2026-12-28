@@ -80,6 +80,8 @@ public sealed class MotionRig
 			var source = a[mirrorOf[i]];
 			b[i] = new BoneTransform( Reflect( source.Position ), Reflect( source.Rotation ) * mirrorFix[i], source.Scale );
 		}
+		// From here on the first array keeps the local pose as it came: its scales are still needed once a side is overwritten.
+		pose.CopyTo( a );
 		for ( int i = 0; i < BoneCount; i++ )
 		{
 			int p = parents[i];
@@ -89,7 +91,7 @@ public sealed class MotionRig
 				continue;
 			}
 			var back = Quaternion.Conjugate( b[p].Rotation );
-			pose[i] = new BoneTransform( Vector3.Transform( b[i].Position - b[p].Position, back ), back * b[i].Rotation, pose[mirrorOf[i]].Scale );
+			pose[i] = new BoneTransform( Vector3.Transform( b[i].Position - b[p].Position, back ), back * b[i].Rotation, a[mirrorOf[i]].Scale );
 		}
 	}
 
@@ -124,6 +126,7 @@ public sealed class MotionPlayer
 	readonly Stack<BoneTransform[]> pool = new();
 	readonly BoneTransform[] scratchA, scratchB;
 	int Bones => rig.BoneCount;
+	bool deltas; // what the layer being posed is put together from
 
 	/// <summary>What happened in the last <see cref="Update"/>, in order. The caller empties it.</summary>
 	public List<MotionEvent> Events { get; } = new();
@@ -169,13 +172,16 @@ public sealed class MotionPlayer
 		public string ClipName; // for a bare clip
 		public bool Loops;
 		public float Speed = 1;
-		public double Cycle, Previous = -1; // cycles played
+		public double Cycle, Previous = -1; // passes played, below zero when played backwards
+		public double From;                 // where the last update began
+		public Voice Lead;                  // the clip whose timeline was read last
 		public float Length;
 		public bool Finished, Frozen, Held, Ended;
 		public float FadeTime, FadeAge;
 		public AsmEasing Easing;
 		public Dictionary<int, Voice> Voices = new();
-		public HashSet<AsmTrigger> Open;
+		/// <summary>Open windows: the trigger whose timeline closes it now, and what was said when it opened.</summary>
+		public Dictionary<AsmTrigger, (AsmTrigger Trigger, string Clip)> Open;
 
 		public bool Silent => ClipName == null && (State == null || State.Type is AsmStateType.NullState or AsmStateType.None);
 		public float Weight
@@ -197,8 +203,8 @@ public sealed class MotionPlayer
 		public AnimationSampler Sampler;
 		public float Start, Span, Speed = 1;
 		public float Length => Span / Speed;
-		public double SampledTo = double.NaN;
 		public BoneTransform[] Tracks;
+		public BoneTransform[] First; // the first frame, for a plain clip that has to count as a delta
 	}
 
 	sealed class Layer
@@ -210,6 +216,7 @@ public sealed class MotionPlayer
 		public Playing Next; // waiting for its clips, or for the current one to finish
 		public AsmTransition How;
 		public bool Synchronize;
+		public double Pass; // the pass the current loop was in when something began to wait for its end
 	}
 
 	// ---------------------------------------------------------------- asking for things
@@ -273,6 +280,16 @@ public sealed class MotionPlayer
 
 	public float GetVariable( string name ) => asm?.VariableIndex( name ) is int i and >= 0 ? variables[i] : 0;
 
+	/// <summary>
+	/// What a layer is on once nothing is waiting to start: the state or clip, "" for silence. Null while something waits or
+	/// before anything has played.
+	/// </summary>
+	public string SettledOn( int layer ) =>
+		layer < layers.Length && layers[layer] is { Next: null, Current: { } now } ? now.Silent ? "" : now.Name : null;
+
+	/// <summary>True while the first states are asked for and none of them plays yet.</summary>
+	public bool Starting => layers.All( l => l.Current == null ) && layers.Any( l => l.Next != null );
+
 	/// <summary>Name of the state or clip a layer plays or is about to play, "" for none.</summary>
 	public string StateOf( int layer = 0 ) => layer < layers.Length ? (layers[layer].Next ?? layers[layer].Current)?.Name ?? "" : "";
 
@@ -282,8 +299,11 @@ public sealed class MotionPlayer
 	/// <summary>True when the layer's state came to its end and nothing follows.</summary>
 	public bool IsFinished( int layer = 0 ) => layer >= layers.Length || layers[layer].Next == null && (layers[layer].Current?.Finished ?? true);
 
-	/// <summary>Cycles played by the layer's current state: 0.5 is half-way through, above 1 it has looped.</summary>
-	public float Progress( int layer = 0 ) => layer < layers.Length && layers[layer].Current is { } p ? (float)p.Cycle : 0;
+	/// <summary>
+	/// Cycles played by the layer's current state: 0.5 is half-way through, above 1 it has looped. A loop played backwards past
+	/// its start counts down from 1 again.
+	/// </summary>
+	public float Progress( int layer = 0 ) => layer < layers.Length && layers[layer].Current is { } p ? (float)(p.Cycle < 0 ? Fraction( p.Cycle, p.Loops ) : p.Cycle) : 0;
 
 	/// <summary>Seconds one pass of the layer's current state takes at its present speed.</summary>
 	public float LengthOf( int layer = 0 ) => layer < layers.Length ? layers[layer].Current?.Length ?? 0 : 0;
@@ -292,10 +312,14 @@ public sealed class MotionPlayer
 	public bool HasFlag( string flag, int layer = 0 ) => layer < layers.Length && layers[layer].Current?.State is { } s && s.FlagNames.Contains( flag );
 
 	/// <summary>Whether a window of this trigger type is open (<c>Recoil</c>, <c>STATE_ACTION</c>...), on any layer.</summary>
-	public bool IsOpen( string triggerType ) => layers.Any( l => l.Current?.Open?.Any( t => t.TriggerType == triggerType ) ?? false );
+	public bool IsOpen( string triggerType ) => layers.Any( l => l.Current?.Open?.Values.Any( t => t.Trigger.TriggerType == triggerType ) ?? false );
 
-	/// <summary>Weight of the physical bones in the current state (see <see cref="AsmState.PbaBlendFactor"/>).</summary>
-	public float PhysicsWeight => layers[0].Current?.State is { } s ? s.UsePba ? s.UsePbaBlendFactor ? s.PbaBlendFactor : 1 : 0 : 1;
+	/// <summary>
+	/// Weight of the physical bones: the current state's <see cref="AsmState.PbaBlendFactor"/> where it carries one, else all of
+	/// it. The other flag, <see cref="AsmState.UsePba"/>, is set on one state of the whole game, so it can't be what switches
+	/// the quills on; what it is for isn't known.
+	/// </summary>
+	public float PhysicsWeight => layers[0].Current?.State is { UsePbaBlendFactor: true } s ? s.PbaBlendFactor : 1;
 
 	/// <summary>The clip with the most say on a layer and where it stands in seconds, for the animations beside it.</summary>
 	public (MotionClip Clip, float Seconds, bool Loops) Lead( int layer = 0 )
@@ -315,8 +339,12 @@ public sealed class MotionPlayer
 		Name = state.Name, State = state, Speed = state.Speed, Loops = state.Loops, Cycle = -seconds,
 	};
 
+	static bool Waits( AsmTransitionType type ) => type is AsmTransitionType.WaitFrom or AsmTransitionType.WaitFromHoldTo;
+
 	void Queue( Layer layer, Playing next, AsmTransition how )
 	{
+		// Asking again while something already waits doesn't put the wait off.
+		if ( layer.Next == null || !Waits( layer.How.Type ) ) layer.Pass = Math.Floor( layer.Current?.Cycle ?? 0 );
 		layer.Next = next;
 		layer.How = how;
 		layer.Synchronize = how.Type == AsmTransitionType.Synchronize;
@@ -325,13 +353,8 @@ public sealed class MotionPlayer
 	void Go( Layer from, AsmTransition transition )
 	{
 		var state = asm.States[transition.TargetStateIndex];
-		Queue( layers[LayerOf( state )], Of( state, 0 ), transition );
-		// A state of another layer going back to "null" means its own layer falls silent.
-		if ( state.Type == AsmStateType.NullState && from != layers[LayerOf( state )] )
-		{
-			layers[LayerOf( state )].Next = null;
-			Queue( from, Of( state, 0 ), transition );
-		}
+		// A state going to "null" means its own layer falls silent, whichever layer "null" is filed under.
+		Queue( state.Type == AsmStateType.NullState ? from : layers[LayerOf( state )], Of( state, 0 ), transition );
 	}
 
 	// ---------------------------------------------------------------- moving on
@@ -359,6 +382,8 @@ public sealed class MotionPlayer
 			{
 				now.Ended = true;
 				Go( layer, state.EndTransition );
+				// This is the end of a pass already.
+				if ( now.Loops ) layer.Pass = double.NaN;
 				Begin( layer );
 			}
 		}
@@ -371,14 +396,17 @@ public sealed class MotionPlayer
 		if ( next == null || !Prepare( next ) ) return;
 		var from = layer.Current;
 		var type = layer.How.Type;
-		if ( type is AsmTransitionType.WaitFrom or AsmTransitionType.WaitFromHoldTo && from is { Silent: false, Finished: false } && !(from.Loops && from.Cycle >= 1) ) return;
+		// A loop is waited for until the pass it was in is over.
+		if ( Waits( type ) && from is { Silent: false, Finished: false } && !(from.Loops && Math.Floor( from.Cycle ) != layer.Pass) ) return;
 
 		layer.Next = null;
 		next.Length = Length( next );
-		if ( next.Cycle < 0 ) next.Cycle = next.Length > 0 ? -next.Cycle / next.Length : 0;
-		if ( !next.Loops && next.Cycle > 1 ) next.Cycle = 1;
+		// Seconds to start at become passes, at the speed it will play with.
+		if ( next.Cycle < 0 ) next.Cycle = next.Length > 0 ? -next.Cycle * Rate( next ) / next.Length : 0;
+		if ( !next.Loops ) next.Cycle = Math.Clamp( next.Cycle, 0, End( next ) );
 		if ( layer.Synchronize && from is { Silent: false } ) next.Cycle = Fraction( from.Cycle, from.Loops );
-		next.Previous = next.Cycle > 0 ? next.Cycle : -1e-6;
+		next.Previous = next.Cycle != 0 ? next.Cycle : -1e-6;
+		next.From = next.Cycle; // nothing travelled yet
 
 		next.FadeTime = from == null || type is AsmTransitionType.Immediate or AsmTransitionType.WaitFrom ? 0 : TimeOf( layer.How );
 		next.Easing = layer.How.Easing;
@@ -386,7 +414,7 @@ public sealed class MotionPlayer
 		{
 			if ( type is AsmTransitionType.Frozen or AsmTransitionType.HoldBoth ) from.Frozen = true;
 			if ( type is AsmTransitionType.HoldTo or AsmTransitionType.HoldBoth or AsmTransitionType.WaitFromHoldTo ) next.Held = next.FadeTime > 0;
-			if ( from.Open != null ) foreach ( var t in from.Open ) Events.Add( new MotionEvent( MotionEventKind.Leave, from.Name, null, t ) );
+			if ( from.Open != null ) foreach ( var w in from.Open.Values ) Events.Add( new MotionEvent( MotionEventKind.Leave, from.Name, w.Clip, w.Trigger ) );
 			from.Open = null;
 		}
 		// Something may keep switching faster than its fades end.
@@ -434,20 +462,28 @@ public sealed class MotionPlayer
 
 	static double Fraction( double cycle, bool loops ) => loops ? cycle - Math.Floor( cycle ) : Math.Clamp( cycle, 0, 1 );
 
+	static double End( Playing p ) => p.State is { MaxCycles: > 1 } m ? m.MaxCycles : 1;
+
+	/// <summary>Seconds of a clip played in one second: the state's speed, everything's, and the speed variable.</summary>
+	float Rate( Playing p )
+	{
+		float speed = p.Speed * Speed;
+		return p.State is { SpeedVariableIndex: >= 0 } s ? speed * variables[s.SpeedVariableIndex] : speed;
+	}
+
 	void Advance( Playing p, float seconds, bool current )
 	{
 		if ( p.Silent ) return;
 		p.Length = Length( p );
-		float speed = p.Speed * Speed;
-		if ( p.State is { SpeedVariableIndex: >= 0 } s ) speed *= variables[s.SpeedVariableIndex];
 		double before = p.Previous;
+		p.From = p.Cycle;
 		if ( !p.Finished )
 		{
-			if ( p.Length > 1e-4f ) p.Cycle += seconds * speed / p.Length;
+			if ( p.Length > 1e-4f ) p.Cycle += seconds * Rate( p ) / p.Length;
 			else if ( !p.Loops ) p.Cycle = 1;
-			if ( p.Cycle < 0 ) p.Cycle = p.Loops ? p.Cycle - Math.Floor( p.Cycle ) : 0;
+			if ( p.Cycle < 0 && !p.Loops ) p.Cycle = 0;
 		}
-		double end = p.State is { MaxCycles: > 1 } m ? m.MaxCycles : 1;
+		double end = End( p );
 		bool finished = !p.Loops && p.Cycle >= end;
 		if ( finished ) p.Cycle = end;
 		if ( current ) Fire( p, before, p.Cycle );
@@ -459,36 +495,81 @@ public sealed class MotionPlayer
 		}
 	}
 
-	/// <summary>Reports the triggers passed between two moments.</summary>
+	/// <summary>Reports the triggers passed between two moments, the second one earlier when the clip plays backwards.</summary>
 	void Fire( Playing p, double from, double to )
 	{
 		var voice = LeadVoice( p );
-		if ( voice?.Settings is not { TriggerCount: > 0 } clip || voice.Span <= 0 ) return;
+		if ( voice == null ) return;
+		if ( voice != p.Lead )
+		{
+			p.Lead = voice;
+			if ( p.Open is { Count: > 0 } ) HandOver( p, voice, from );
+		}
+		if ( voice.Settings is not { TriggerCount: > 0 } clip || voice.Span <= 0 ) return;
+		bool back = to < from;
+		double low = Math.Min( from, to ), high = Math.Max( from, to );
+		// Forwards a moment counts when it is reached, backwards when it is reached coming down.
+		bool Passed( double at ) => back ? at >= to && at < from : at > from && at <= to;
 		void Pass( double at, double length, AsmTrigger t )
 		{
-			// A window lasting over the end of a pass closes in the next one.
-			for ( double n = Math.Floor( Math.Max( 0, from ) ) - 1; n <= to; n++ )
+			// A window lasting over the end of a pass closes in the next one. Backwards a window opens at its end.
+			double first = Math.Floor( low ) - 1, last = Math.Floor( high );
+			for ( double k = first; k <= last; k++ )
 			{
+				double n = back ? last - (k - first) : k;
+				if ( !p.Loops && n != 0 ) continue;
 				double open = n + at, close = open + length;
-				if ( !p.Loops && n != 0 || n < 0 && length <= 0 ) continue;
-				if ( open > from && open <= to )
+				bool window = t.Timing == AsmTriggerTiming.EnterLeave;
+				if ( Passed( back && window ? close : open ) && !(window && (p.Open?.ContainsKey( t ) ?? false)) )
 				{
-					Events.Add( new MotionEvent( t.Timing == AsmTriggerTiming.Hit ? MotionEventKind.Hit : MotionEventKind.Enter, p.Name, clip.Name, t ) );
-					if ( t.Timing == AsmTriggerTiming.EnterLeave ) (p.Open ??= new()).Add( t );
+					Events.Add( new MotionEvent( window ? MotionEventKind.Enter : MotionEventKind.Hit, p.Name, clip.Name, t ) );
+					if ( window ) (p.Open ??= new())[t] = (t, clip.Name);
 				}
-				if ( t.Timing == AsmTriggerTiming.EnterLeave && close > from && close <= to && (p.Open?.Remove( t ) ?? false) )
-					Events.Add( new MotionEvent( MotionEventKind.Leave, p.Name, clip.Name, t ) );
+				if ( window && Passed( back ? open : close ) && p.Open != null && p.Open.Remove( t, out var w ) )
+					Events.Add( new MotionEvent( MotionEventKind.Leave, p.Name, w.Clip, w.Trigger ) );
 			}
 		}
 		foreach ( var t in clip.Triggers )
+			if ( At( voice, t, p.Loops ) is double at )
+				Pass( at, t.DurationSeconds / voice.Span, t );
+	}
+
+	/// <summary>Where in a pass of a voice a trigger lies, or null when its clip never reaches it.</summary>
+	static double? At( Voice voice, AsmTrigger t, bool loops )
+	{
+		double at = (t.Seconds - voice.Start) / voice.Span;
+		// A few triggers lie just past the end of their clip; the game's clips would never reach them.
+		if ( at > 1 && voice.Clip.File.Duration <= voice.Start + voice.Span + 1e-3f ) at = 1;
+		if ( at < 0 || at > 1 ) return null;
+		// The end of a loop is its beginning.
+		return loops && at >= 1 ? 0.9999 : at;
+	}
+
+	/// <summary>
+	/// Another clip of a blend took the lead while windows were open. A window the new one has too, at about the same time, goes
+	/// on as that one; the others close, since nothing else would ever close them.
+	/// </summary>
+	void HandOver( Playing p, Voice voice, double moment )
+	{
+		var clip = voice.Settings;
+		double now = Fraction( moment, p.Loops );
+		foreach ( var (old, said) in p.Open.ToArray() )
 		{
-			double at = (t.Seconds - voice.Start) / voice.Span;
-			// A few triggers lie just past the end of their clip; the game's clips would never reach them.
-			if ( at > 1 && voice.Clip.File.Duration <= voice.Start + voice.Span + 1e-3f ) at = 1;
-			if ( at < 0 || at > 1 ) continue;
-			// The end of a loop is its beginning.
-			if ( p.Loops && at >= 1 ) at = 0.9999;
-			Pass( at, t.DurationSeconds / voice.Span, t );
+			AsmTrigger same = null;
+			if ( clip is { TriggerCount: > 0 } && voice.Span > 0 )
+				foreach ( var t in clip.Triggers )
+				{
+					if ( t.Timing != AsmTriggerTiming.EnterLeave || t.TriggerType != old.TriggerType || t.Name != old.Name || At( voice, t, p.Loops ) is not double at ) continue;
+					double length = t.DurationSeconds / voice.Span;
+					// Still to close, and begun or about to begin within its own length.
+					double since = now - at;
+					if ( p.Loops ) since -= Math.Floor( since + 0.5 );
+					if ( since >= -length && since < length ) same = t;
+				}
+			if ( same == old ) continue;
+			p.Open.Remove( old );
+			// One window can go on as only one: where another is on that trigger already, this one closes.
+			if ( same == null || !p.Open.TryAdd( same, said ) ) Events.Add( new MotionEvent( MotionEventKind.Leave, p.Name, said.Clip, said.Trigger ) );
 		}
 	}
 
@@ -617,9 +698,9 @@ public sealed class MotionPlayer
 			for ( int i = 0; i < layers.Length; i++ )
 			{
 				var over = Rent();
-				float weight = PoseLayer( layers[i], over, IsAdditive( i ) );
+				float weight = PoseLayer( i, over, out bool delta );
 				any |= weight > 0;
-				Apply( pose, over, i, weight );
+				Apply( pose, over, i, weight, delta );
 				pool.Push( over );
 			}
 		pose.AsSpan( 0, Bones ).CopyTo( local );
@@ -638,39 +719,42 @@ public sealed class MotionPlayer
 	}
 
 	/// <summary>Evaluates a node of the tree that puts the layers together. The pose already holds the bind pose.</summary>
-	(bool Any, int Layer, float Weight) Compose( int index, BoneTransform[] pose )
+	(bool Any, int Layer, float Weight, bool Delta) Compose( int index, BoneTransform[] pose )
 	{
 		var node = asm.BlendNodes[index];
 		if ( node.Type == AsmBlendNodeType.Layer )
 		{
-			float weight = PoseLayer( layers[node.LayerIndex], pose, IsAdditive( node.LayerIndex ) );
-			return (weight > 0, node.LayerIndex, weight);
+			float weight = PoseLayer( node.LayerIndex, pose, out bool delta );
+			return (weight > 0, node.LayerIndex, weight, delta);
 		}
 		if ( !node.HasChildNodes || node.ChildCount == 0 ) return default;
 		var result = Compose( node.ChildOffset, pose );
+		// Deltas with nothing under them go on the bind pose.
+		if ( result.Delta )
+			for ( int i = 0; i < Bones; i++ ) pose[i] = Add( rig.Skeleton.BindPose[i], pose[i], 1 );
+		result.Delta = false;
 		for ( int i = 1; i < node.ChildCount; i++ )
 		{
 			var over = Rent();
 			Rest( over, false );
 			var top = Compose( node.ChildOffset + i, over );
 			result.Any |= top.Any;
-			if ( top.Any ) Apply( pose, over, top.Layer, top.Weight );
+			if ( top.Any ) Apply( pose, over, top.Layer, top.Weight, top.Delta );
 			pool.Push( over );
 		}
 		return result;
 	}
 
-	/// <summary>Puts a layer on top of a pose, on the bones of its mask.</summary>
-	void Apply( BoneTransform[] pose, BoneTransform[] over, int layer, float weight )
+	/// <summary>Puts a layer on top of a pose, on the bones of its mask; a layer of deltas is added to it.</summary>
+	void Apply( BoneTransform[] pose, BoneTransform[] over, int layer, float weight, bool delta )
 	{
 		if ( weight <= 0 ) return;
 		int maskIndex = asm != null && layer < asm.Layers.Count ? asm.Layers[layer].BlendMaskIndex : -1;
 		var mask = maskIndex >= 0 ? masks[maskIndex] : null;
-		bool additive = IsAdditive( layer );
 		for ( int i = 0; i < Bones; i++ )
 		{
 			if ( mask != null && !mask[i] ) continue;
-			pose[i] = additive ? Add( pose[i], over[i], weight ) : weight >= 1 ? over[i] : Pose.Lerp( pose[i], over[i], weight );
+			pose[i] = delta ? Add( pose[i], over[i], weight ) : weight >= 1 ? over[i] : Pose.Lerp( pose[i], over[i], weight );
 		}
 		if ( layer == 0 ) pose[Bones] = over[Bones];
 	}
@@ -682,9 +766,34 @@ public sealed class MotionPlayer
 		return new BoneTransform( pose.Position + delta.Position, Pose.Normalize( pose.Rotation * delta.Rotation ), pose.Scale * delta.Scale );
 	}
 
-	/// <summary>Blends what a layer plays; returns how strongly the layer shows.</summary>
-	float PoseLayer( Layer layer, BoneTransform[] pose, bool additive )
+	/// <summary>
+	/// Whether a layer hands on differences to add to what lies under it: an additive layer does, and so does any layer whose
+	/// state is made of delta clips only.
+	/// </summary>
+	bool HoldsDeltas( int index )
 	{
+		if ( IsAdditive( index ) ) return true;
+		var stack = layers[index].Stack;
+		for ( int i = stack.Count - 1; i >= 0; i-- )
+		{
+			if ( stack[i].Silent ) continue;
+			bool any = false;
+			foreach ( var voice in stack[i].Voices.Values )
+			{
+				if ( voice.Clip.File is not { } file ) continue;
+				if ( !file.IsAdditive ) return false;
+				any = true;
+			}
+			return any;
+		}
+		return false;
+	}
+
+	/// <summary>Blends what a layer plays; returns how strongly the layer shows.</summary>
+	float PoseLayer( int index, BoneTransform[] pose, out bool delta )
+	{
+		var layer = layers[index];
+		delta = deltas = HoldsDeltas( index );
 		float strength = 0;
 		foreach ( var p in layer.Stack )
 		{
@@ -696,12 +805,12 @@ public sealed class MotionPlayer
 			}
 			if ( strength <= 0 )
 			{
-				PosePlaying( p, pose, additive );
+				PosePlaying( p, pose );
 				strength = weight;
 				continue;
 			}
 			var over = Rent();
-			PosePlaying( p, over, additive );
+			PosePlaying( p, over );
 			for ( int i = 0; i <= Bones; i++ ) pose[i] = Pose.Lerp( pose[i], over[i], weight );
 			pool.Push( over );
 			strength += (1 - strength) * weight;
@@ -709,7 +818,7 @@ public sealed class MotionPlayer
 		return strength;
 	}
 
-	void PosePlaying( Playing p, BoneTransform[] pose, bool additive )
+	void PosePlaying( Playing p, BoneTransform[] pose )
 	{
 		if ( p.ClipName != null ) PoseVoice( p, p.Voices[-1], pose );
 		else if ( p.State.Type == AsmStateType.Clip ) PoseVoice( p, p.Voices[p.State.ClipIndex], pose );
@@ -760,14 +869,18 @@ public sealed class MotionPlayer
 			default:
 				if ( !node.HasChildNodes || node.ChildCount == 0 )
 				{
-					Rest( pose, false );
+					Rest( pose, deltas );
 					return;
 				}
 				PoseNode( p, node.ChildOffset, pose );
 				for ( int k = 1; k < node.ChildCount; k++ )
 				{
 					var over = Rent();
+					bool outer = deltas;
+					// What an additive node adds is a difference, whatever the layer as a whole gives.
+					deltas |= node.Type == AsmBlendNodeType.Additive;
 					PoseNode( p, node.ChildOffset + k, over );
+					deltas = outer;
 					for ( int i = 0; i < Bones; i++ ) pose[i] = node.Type == AsmBlendNodeType.Additive ? Add( pose[i], over[i], 1 ) : over[i];
 					pool.Push( over );
 				}
@@ -775,29 +888,36 @@ public sealed class MotionPlayer
 		}
 	}
 
+	/// <summary>A clip at its moment, as deltas or as a whole pose, whichever the layer is putting together.</summary>
 	void PoseVoice( Playing p, Voice voice, BoneTransform[] pose )
 	{
 		var file = voice.Clip.File;
 		if ( file == null )
 		{
-			Rest( pose, false );
+			Rest( pose, deltas );
 			return;
 		}
 		float at = (float)Fraction( p.Cycle, p.Loops );
 		float seconds = voice.Start + at * voice.Span;
-		if ( voice.Clip.TrackOfBone is { } tracks )
+		SamplePose( voice, seconds, pose );
+		if ( deltas && !file.IsAdditive )
 		{
-			voice.Sampler.Sample( seconds, voice.Tracks );
-			Rest( pose, file.IsAdditive );
-			for ( int i = 0; i < tracks.Length; i++ )
-				if ( tracks[i] >= 0 ) pose[i] = voice.Tracks[tracks[i]];
+			// A plain clip among deltas gives what it does since its own first frame.
+			if ( voice.First == null )
+			{
+				voice.First = new BoneTransform[Bones + 1];
+				SamplePose( voice, voice.Start, voice.First );
+			}
+			for ( int i = 0; i < Bones; i++ ) pose[i] = Difference( voice.First[i], pose[i] );
 		}
-		else voice.Sampler.Sample( seconds, pose.AsSpan( 0, Bones ) );
+		else if ( !deltas && file.IsAdditive )
+			for ( int i = 0; i < Bones; i++ ) pose[i] = Add( rig.Skeleton.BindPose[i], pose[i], 1 );
+
 		if ( voice.Settings is { BlendMaskIndex: >= 0 } masked && !file.IsAdditive )
 		{
 			var mask = masks[masked.BlendMaskIndex];
 			for ( int i = 0; i < Bones; i++ )
-				if ( !mask[i] ) pose[i] = rig.Skeleton.BindPose[i];
+				if ( !mask[i] ) pose[i] = deltas ? BoneTransform.Identity : rig.Skeleton.BindPose[i];
 		}
 
 		pose[Bones] = file.HasRootMotion ? Travelled( p, voice ) : BoneTransform.Identity;
@@ -808,17 +928,45 @@ public sealed class MotionPlayer
 		}
 	}
 
-	/// <summary>Root motion since the voice was last posed, over the end of a loop if need be.</summary>
+	/// <summary>The clip's tracks on the skeleton's bones.</summary>
+	void SamplePose( Voice voice, float seconds, BoneTransform[] pose )
+	{
+		if ( voice.Clip.TrackOfBone is { } tracks )
+		{
+			voice.Sampler.Sample( seconds, voice.Tracks );
+			Rest( pose, voice.Clip.File.IsAdditive );
+			for ( int i = 0; i < tracks.Length; i++ )
+				if ( tracks[i] >= 0 ) pose[i] = voice.Tracks[tracks[i]];
+		}
+		else voice.Sampler.Sample( seconds, pose.AsSpan( 0, Bones ) );
+	}
+
+	/// <summary>What <see cref="Add"/> has to put on the first pose to give the second.</summary>
+	static BoneTransform Difference( BoneTransform from, BoneTransform to )
+	{
+		static float Part( float a, float b ) => MathF.Abs( a ) > 1e-6f ? b / a : 1;
+		return new BoneTransform( to.Position - from.Position, Pose.Normalize( Quaternion.Conjugate( from.Rotation ) * to.Rotation ),
+			new Vector3( Part( from.Scale.X, to.Scale.X ), Part( from.Scale.Y, to.Scale.Y ), Part( from.Scale.Z, to.Scale.Z ) ) );
+	}
+
+	/// <summary>Root motion of the last update, over however many ends of a loop it went, in either direction.</summary>
 	static BoneTransform Travelled( Playing p, Voice voice )
 	{
-		double from = double.IsNaN( voice.SampledTo ) ? p.Cycle : voice.SampledTo;
-		voice.SampledTo = p.Cycle;
-		if ( from == p.Cycle ) return BoneTransform.Identity;
-		var a = voice.Sampler.SampleRoot( voice.Start + (float)Fraction( from, p.Loops ) * voice.Span );
-		var b = voice.Sampler.SampleRoot( voice.Start + (float)Fraction( p.Cycle, p.Loops ) * voice.Span );
-		if ( p.Loops && Math.Floor( p.Cycle ) > Math.Floor( from ) )
-			return Then( Between( a, voice.Sampler.SampleRoot( voice.Start + voice.Span ) ), Between( voice.Sampler.SampleRoot( voice.Start ), b ) );
-		return Between( a, b );
+		double from = p.From, to = p.Cycle;
+		if ( from == to ) return BoneTransform.Identity;
+		BoneTransform Root( double fraction ) => voice.Sampler.SampleRoot( voice.Start + (float)fraction * voice.Span );
+		var a = Root( Fraction( from, p.Loops ) );
+		var b = Root( Fraction( to, p.Loops ) );
+		int passes = p.Loops ? (int)Math.Clamp( Math.Floor( to ) - Math.Floor( from ), -1000, 1000 ) : 0;
+		if ( passes == 0 ) return Between( a, b );
+		// Forwards a pass is left at its end and the next one entered at its start, backwards the other way round.
+		var start = Root( 0 );
+		var end = Root( 1 );
+		var (leave, enter) = passes > 0 ? (end, start) : (start, end);
+		var moved = Between( a, leave );
+		var whole = Between( enter, leave );
+		for ( int i = 1; i < Math.Abs( passes ); i++ ) moved = Then( moved, whole );
+		return Then( moved, Between( enter, b ) );
 	}
 
 	static BoneTransform Between( BoneTransform a, BoneTransform b )

@@ -6,7 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 
 /// <summary>
-/// The archives one stage loads (design.md 3.5), grouped by role. Paths are game-relative archive paths as
+/// The archives one stage loads, grouped by role. Paths are game-relative archive paths as
 /// master.levels stores them (<c>stage/w01a11/w01a11_misc.pac</c>, <c>EffectCommon.pac</c>). Within a group, and for
 /// <see cref="All"/>, earlier archives win when several hold the same <c>name.ext</c>.
 /// </summary>
@@ -64,8 +64,8 @@ public sealed class StageArchiveSet
 
 /// <summary>
 /// Stage composition over delegates, so any master.levels source works (the Reflection folder's <c>MasterLevel</c>:
-/// dependencies = <c>LevelInfo.Dependencies</c>, resources = the <c>LevelResource.Path</c>s). Mirrors
-/// research/tools/he2level.py's <c>Stage</c>, which resolves every point-cloud instance of every table stage.
+/// dependencies = <c>LevelInfo.Dependencies</c>, resources = the <c>LevelResource.Path</c>s). With these rules every
+/// point-cloud instance of every stage of the table resolves.
 /// </summary>
 public static class StageComposition
 {

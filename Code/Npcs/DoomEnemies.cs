@@ -131,12 +131,12 @@ public sealed class DoomSoldier : DoomEnemy
 		{
 			if ( !Target.IsValid() ) { yield return Wander( "", 0, "", P.Number( "moveSpeed" ), Turning, "IDLE", "MOVE_LOOP" ); continue; }
 			yield return Stay( 2, Turning, () => Off < 10 );
-			if ( TargetDistance - TargetRadius > reach )
+			if ( TargetDistance > reach )
 			{
 				if ( WorldPosition.Distance( Post.Position ) > P.Number( "movableDistance" ) * M ) { Show( "IDLE_SEEK" ); yield return Stay( 0.5f, Turning ); continue; }
 				yield return Stand( "MOVE_READY", Turning, 1.5f );
 				Motion.SetState( "MOVE_START", true );
-				for ( float t = 0; t < 8 && Target.IsValid() && TargetDistance - TargetRadius > reach; t += Time.Delta )
+				for ( float t = 0; t < 8 && Target.IsValid() && TargetDistance > reach; t += Time.Delta )
 				{
 					if ( Motion.State == "MOVE_START" && Motion.Finished ) Show( "MOVE_LOOP" );
 					TurnTo( Mover.Towards( Target.WorldPosition ), C( "rotateSpeedWhileMoving" ) );
@@ -145,14 +145,11 @@ public sealed class DoomSoldier : DoomEnemy
 					yield return null;
 				}
 				yield return Stand( "MOVE_END", Turning, 1 );
-				if ( !Target.IsValid() || TargetDistance - TargetRadius > reach + 1 ) { yield return Stay( 0.3f, Turning ); continue; }
+				if ( !Target.IsValid() || TargetDistance > reach + 0.5f ) { yield return Stay( 0.3f, Turning ); continue; }
 			}
 			yield return Strike();
 		}
 	}
-
-	/// <summary>Metres between the two middles that are filled with bodies.</summary>
-	float TargetRadius => Size.x / M;
 
 	IEnumerator Strike()
 	{
@@ -475,6 +472,9 @@ public sealed class DoomsEye : HedgehogEnemy
 	[Sync] int BarrierLeft { get; set; }
 	bool woken;
 	internal void Wake() => woken = true;
+	/// <summary>How far along its path it is, and whether its barrier has been put up. Both outlast a stun.</summary>
+	float along;
+	bool shielded;
 	protected override float StunTime => P.Number( "stunTime" );
 	protected override string DeadSound => "enm_doomseye_retreat";
 
@@ -482,7 +482,7 @@ public sealed class DoomsEye : HedgehogEnemy
 	{
 		Mover.Flies = true;
 		Hum = "enm_doomseye_fly";
-		BarrierLeft = P.Whole( "barrierHp" );
+		if ( !shielded ) (BarrierLeft, shielded) = (P.Whole( "barrierHp" ), true);
 		if ( StagePath.Find( Scene, P.Text( "pathName" ) ) is { } path ) yield return Lead( path );
 		while ( true )
 		{
@@ -498,7 +498,7 @@ public sealed class DoomsEye : HedgehogEnemy
 		bool waits = P.Flag( "isEventDriven" );
 		Show( "IDLE" );
 		while ( waits && !woken ) yield return null;
-		float speed = P.Number( "speed" ) * M, along = 0;
+		float speed = P.Number( "speed" ) * M;
 		yield return PlayOut( "MOVE_F_START", 1 );
 		while ( path.IsValid() && along < path.Length )
 		{

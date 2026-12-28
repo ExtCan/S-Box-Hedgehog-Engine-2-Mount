@@ -38,9 +38,9 @@ public sealed class ResolvedTexture
 }
 
 /// <summary>
-/// Turns a texture's <c>.dds</c> pac entry into a complete DDS (notes/ntsp.md section 4): a complete entry is used as it
+/// Turns a texture's <c>.dds</c> pac entry into a complete DDS: a complete entry is used as it
 /// is; an NTSI stub is rebuilt as the stub's DDS header (128 or 148 bytes) followed by its package entry's blocks, read
-/// in one go: byte-identical to tools/ntsp.py <c>rebuild_dds</c>. The entry is found by the pac entry's name in
+/// in one go. The entry is found by the pac entry's name in
 /// <c>texture_streaming/&lt;package&gt;.ntsp</c>.
 /// <para>
 /// Packages are opened once per resolver and kept (tables only, at most 315 KiB each; 12 packages in SxSG); a missing or

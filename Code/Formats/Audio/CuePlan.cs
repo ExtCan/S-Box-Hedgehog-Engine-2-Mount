@@ -170,7 +170,7 @@ public sealed class CuePlanVoice : CuePlanNode
 	}
 
 	/// <summary>
-	/// The runtime's built-in distance attenuation (0x140ae8d50): 1 up to the min distance, 0 from the max distance on,
+	/// The sound runtime's built-in distance attenuation: 1 up to the min distance, 0 from the max distance on,
 	/// and e^(-2e x) between them, x being how far along the way from min to max the listener is.
 	/// </summary>
 	public static float DistanceGain( float distance, float min, float max )
@@ -184,7 +184,7 @@ public sealed class CuePlanVoice : CuePlanNode
 	public float? MinDistance { get; internal set; }
 	public float? MaxDistance { get; internal set; }
 
-	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto [U]; null when unset (BGM, voices, UI: play 2D).</summary>
+	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto (unverified); null when unset (BGM, voices, UI: play 2D).</summary>
 	public int? PanType { get; internal set; }
 
 	/// <summary>True when the cue is positional (pan type 1 or 2).</summary>
@@ -566,7 +566,7 @@ public sealed class CuePlan
 			case 3: return BuildSequence( item.Index, c, time );
 			case 7:
 			{
-				// Inside link to another sequence of the sheet [D]; its parameters stack on the linking path's [U].
+				// Inside link to another sequence of the sheet; its parameters are taken to stack on the linking path's (unverified).
 				var link = c.With( "link", null, null, null );
 				link.ViaLink = true;
 				return BuildSequence( item.Index, link, time );

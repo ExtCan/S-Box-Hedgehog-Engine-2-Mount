@@ -101,7 +101,7 @@ static class NpcCatalogue
 
 		NpcKind Beetle( string name, string title, string archive, string model, string type, string machine ) => new( name, title, Enemies, archive, model, typeof( Beetle ) )
 		{
-			Config = "enemy/monobeetle/enm_beetle", Class = "Beetle", Like = type, Stage = "w01a20", Machine = machine, Idle = "Idle_Loop", Body = "commonParams.collisionParam.blockCollisionParam",
+			Config = "enemy/monobeetle/enm_beetle", Class = "Beetle", Like = type, Stage = type switch { "beetleType=GUNBEETLE" => "w01a11", "beetleType=SPARKBEETLE" => "w01h21", _ => "w01a20" }, Machine = machine, Idle = "Idle_Loop", Body = "commonParams.collisionParam.blockCollisionParam",
 		};
 		yield return Beetle( "beetle", "Beetle", "enemy/monobeetle", "enm_monobeetle", "attackParam", "enm_monobeetle" );
 		yield return Beetle( "beetle_spark", "Spark Beetle", "enemy/monobeetle", "enm_monobeetle", "beetleType=SPARKBEETLE", "enm_monobeetle" );
@@ -152,7 +152,7 @@ static class NpcCatalogue
 		yield return Small( "rhinoliner", "Rhinoliner", "rhinoliner", "enm_rhinoliner", typeof( Rhinoliner ), "enm_rhinoliner", "Rhinoliner", "w02a10" ) with { Extra = ["enemy/rhinoliner/enm_rhinoliner_bomb.vmdl"] };
 
 		yield return Small( "chaospillar", "Chaos Pillar", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01c11" ) with { Like = "chaospillarType=Normal" };
-		yield return Small( "chaospillar_guard", "Chaos Pillar with shield", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01a11" ) with { Like = "chaospillarType=Guard" };
+		yield return Small( "chaospillar_guard", "Chaos Pillar with shield", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01h11" ) with { Like = "chaospillarType=Guard" };
 		yield return Small( "chaosfly", "Chaos Fly", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w01h11" ) with { Like = "chaosflyType=Normal", Body = "bodyCollisionParam.blockCollisionParam" };
 		yield return Small( "chaosfly_split", "Chaos Fly that splits", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w00r08" ) with { Like = "chaosflyType=Division", Body = "bodyCollisionParam.blockCollisionParam" };
 		yield return Small( "chaosflycell", "Chaos Fly Cell", "chaosflycell", "enm_chaosflycell", typeof( ChaosFlyCell ), "", "Chaosflycell", "w00r08" ) with { Config = "enemy/chaosfly/enm_chaosfly", Body = "cellCollisionParam.blockCollisionParam" };

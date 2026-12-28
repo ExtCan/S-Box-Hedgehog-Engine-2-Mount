@@ -73,7 +73,8 @@ sealed class He2Ragdoll
 			parents[i] = bones[i].Parent is { } p ? index[p] : -1;
 		}
 
-		var parts = geometry.Parts.Where( p => p.Lod == 0 && !He2Models.StartsHidden( p.Group ?? "" ) ).ToList();
+		var groups = geometry.Parts.Select( p => p.Group ?? "" ).Distinct().ToArray();
+		var parts = geometry.Parts.Where( p => p.Lod == 0 && !He2Models.StartsHidden( p.Group ?? "", groups ) ).ToList();
 		int total = parts.Sum( p => p.Vertices.Count ), step = Math.Max( 1, total / 8000 );
 		var at = new List<Vector3>();
 		var on = new List<(int, float)>();

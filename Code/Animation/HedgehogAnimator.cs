@@ -31,7 +31,10 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	/// <summary>Moves the object by what the clips say it travels. Few clips do: the game moves its characters itself.</summary>
 	[Property] public bool ApplyRootMotion { get; set; }
 
-	/// <summary>Changes the pose after the clips and before it is shown: the bones in model space, s&amp;box units.</summary>
+	/// <summary>
+	/// Changes the pose after the clips and before it is shown: the bones in model space, s&amp;box units. Runs on any thread,
+	/// for several animators at once.
+	/// </summary>
 	public event Action<HedgehogAnimator, Transform[]> Posing;
 
 	/// <summary>States starting and finishing, and the triggers on the clips' timelines (sounds, effects, hit windows).</summary>
@@ -48,14 +51,18 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	readonly List<Order> orders = new();
 	string heard = "";
 
+	// Asked for before the files are read, in the order asked. Layer -1 is a state: only the machine knows its layer.
+	readonly List<(int Layer, Order Order)> asked = new();
+	readonly List<string> sent = new();
+
 	// ----------------------------------------------------------------
 
 	MotionSource source;
 	MotionLibrary library;
 	MotionPlayer player;
 	Model readyFor;
-	bool preparing;
-	readonly Dictionary<string, float> early = new();
+	bool preparing, complained;
+	readonly Dictionary<string, float> values = new(); // what Set was told here
 
 	BoneTransform[] local, model;
 	He2Pose fit;
@@ -63,6 +70,14 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	Transform[] pose;
 	SideAnimations side;
 	ModelPhysics ragdoll;
+
+	// Far off, where a character is a few pixels high, its bones are worked out every second or fourth frame. States and events
+	// go on every frame, and whoever asks for a bone or the root motion gets this frame's: only the drawn model moves less often.
+	const float HalfBelow = 0.015f, QuarterBelow = 0.0075f; // share of the view's width
+	int every = 1, beat;
+	float unposed;          // seconds since the bones were last worked out
+	bool posed, stale;
+	Transform travel = global::Transform.Zero;
 
 	/// <summary>True once clips can play. Until then the model stands in its bind pose.</summary>
 	public bool Ready => player is not null;
@@ -73,7 +88,14 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	/// <summary>State or clip of the first layer, also when it is still loading.</summary>
 	public string State => StateOf( 0 );
 
-	public string StateOf( int layer ) => layer < orders.Count ? orders[layer].Name ?? "" : player?.StateOf( layer ) ?? "";
+	/// <summary>State or clip of a layer, also when it is still loading; "" for none.</summary>
+	public string StateOf( int layer )
+	{
+		// Before the files are read, the last thing asked for. States count as the first layer's until the machine says.
+		for ( int i = asked.Count - 1; i >= 0; i-- )
+			if ( Math.Max( asked[i].Layer, 0 ) == layer ) return asked[i].Order.Name;
+		return layer < orders.Count ? orders[layer].Name ?? "" : player?.StateOf( layer ) ?? "";
+	}
 
 	/// <summary>True when a state or clip that doesn't loop has reached its end and nothing followed.</summary>
 	public bool Finished => player?.IsFinished() ?? false;
@@ -82,7 +104,14 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	public float Progress => player?.Progress() ?? 0;
 
 	/// <summary>How far the character travelled in the last frame, for clips that carry it.</summary>
-	public Transform RootMotion { get; private set; } = global::Transform.Zero;
+	public Transform RootMotion
+	{
+		get
+		{
+			CatchUp();
+			return travel;
+		}
+	}
 
 	/// <summary>Names of the clips made for this model, or nothing before <see cref="Ready"/>.</summary>
 	public IEnumerable<string> ClipNames => source is null ? [] : library.ClipNames( source );
@@ -90,14 +119,22 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	// ---------------------------------------------------------------- asking for things
 
 	/// <summary>
-	/// Goes to a state of the state machine with the blend its file gives. Asking again for the current state does nothing
-	/// unless <paramref name="restart"/>. <paramref name="fade"/> in seconds overrides the file.
+	/// Goes to a state of the state machine with the blend its file gives. Asking again for what the state's layer is already on
+	/// does nothing unless <paramref name="restart"/>. <paramref name="fade"/> in seconds overrides the file. A name the machine
+	/// doesn't have is ignored.
 	/// </summary>
 	public void SetState( string state, bool restart = false, float fade = -1 )
 	{
-		if ( IsProxy || !restart && State == state ) return;
-		if ( player is not null && player.Machine?.FindState( state ) is null ) return;
-		Give( LayerOf( state ), new Order( 0, false, state, false, fade, 1, Time.Now ) );
+		if ( IsProxy ) return;
+		var order = new Order( 0, false, state, false, fade, 1, Time.Now );
+		if ( player is null )
+		{
+			if ( restart || State != state ) Wait( -1, order );
+			return;
+		}
+		if ( player.Machine?.FindState( state ) is not { } found ) return;
+		int layer = LayerOf( found );
+		if ( restart || StateOf( layer ) != state ) Give( layer, order );
 	}
 
 	/// <summary>
@@ -107,28 +144,37 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	public void Play( string clip, bool loop = true, float fade = 0.2f, float speed = 1, int layer = 0, bool restart = false )
 	{
 		if ( IsProxy || !restart && StateOf( layer ) == clip ) return;
-		Give( layer, new Order( 0, true, clip, loop, fade, speed, Time.Now ) );
+		Ask( layer, new Order( 0, true, clip, loop, fade, speed, Time.Now ) );
 	}
 
 	/// <summary>Lets a layer above the first fade away.</summary>
 	public void Stop( int layer, float fade = 0.2f )
 	{
-		if ( !IsProxy ) Give( layer, new Order( 0, true, "", false, fade, 1, Time.Now ) );
+		if ( !IsProxy ) Ask( layer, new Order( 0, true, "", false, fade, 1, Time.Now ) );
 	}
 
-	/// <summary>Sends an event to the state machine (<c>END</c>, <c>WATER</c>...). True when the current state reacts to it.</summary>
-	public bool Send( string eventName ) => !IsProxy && (player?.Send( eventName ) ?? false);
+	/// <summary>
+	/// Sends an event to the state machine (<c>END</c>, <c>WATER</c>...). True when the current state reacts to it. An event sent
+	/// before the first state plays is kept and sent then; the answer is false.
+	/// </summary>
+	public bool Send( string eventName )
+	{
+		if ( IsProxy ) return false;
+		if ( player is not null && !player.Starting ) return player.Send( eventName );
+		if ( Active ) sent.Add( eventName );
+		return false;
+	}
 
 	/// <summary>Sets a variable of the state machine: blends and speeds follow it.</summary>
 	public void Set( string variable, float value )
 	{
 		if ( IsProxy ) return;
 		if ( !Variables.TryGetValue( variable, out var old ) || MathF.Abs( old - value ) > 0.005f ) Variables[variable] = value;
-		if ( player is null ) early[variable] = value;
-		else player.SetVariable( variable, value );
+		values[variable] = value;
+		player?.SetVariable( variable, value );
 	}
 
-	public float Get( string variable ) => player?.GetVariable( variable ) ?? early.GetValueOrDefault( variable );
+	public float Get( string variable ) => player?.GetVariable( variable ) ?? values.GetValueOrDefault( variable );
 
 	/// <summary>Whether the current state carries a tag of the game (idle, run, climb...).</summary>
 	public bool HasFlag( string flag ) => player?.HasFlag( flag ) ?? false;
@@ -139,11 +185,26 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	/// <summary>A bone in world space as it is now, clips and ragdoll included.</summary>
 	public Transform Bone( string name )
 	{
+		CatchUp();
 		int bone = Renderer.IsValid() ? Renderer.Model?.Bones.GetBone( name )?.Index ?? -1 : -1;
-		return bone >= 0 && pose is not null ? WorldTransform.ToWorld( pose[bone] ) : WorldTransform;
+		// The pose is the renderer's, which may sit on a child that is moved or scaled.
+		return bone >= 0 && pose is not null ? Renderer.WorldTransform.ToWorld( pose[bone] ) : WorldTransform;
 	}
 
-	int LayerOf( string state ) => player?.Machine?.FindState( state )?.DefaultLayerIndex ?? 0;
+	int LayerOf( AsmState state ) => Math.Clamp( state.DefaultLayerIndex, 0, player.LayerCount - 1 );
+
+	void Ask( int layer, Order order )
+	{
+		if ( player is null ) Wait( layer, order );
+		else Give( layer, order );
+	}
+
+	void Wait( int layer, Order order )
+	{
+		// A later clip replaces an earlier one on its layer, and a state asked for again moves to the end.
+		asked.RemoveAll( a => a.Layer == layer && (layer >= 0 || a.Order.Name == order.Name) );
+		asked.Add( (layer, order) );
+	}
 
 	void Give( int layer, Order order )
 	{
@@ -201,8 +262,10 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	{
 		if ( Renderer.IsValid() && Renderer.SceneModel.IsValid() ) Renderer.SceneModel.ClearBoneOverrides();
 		side?.Dispose();
+		sent.Clear();
 		player = null;
 		readyFor = null;
+		posed = stale = false;
 	}
 
 	protected override void OnValidate()
@@ -210,6 +273,8 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 		if ( !Active || !Scene.IsEditor ) return;
 		readyFor = null;
 		orders.Clear();
+		asked.Clear();
+		sent.Clear();
 	}
 
 	async Task Prepare( Model model )
@@ -217,6 +282,8 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 		preparing = true;
 		readyFor = model;
 		player = null;
+		posed = stale = false;
+		beat = Game.Random.Int( 3 ); // so that far ones don't all take their turn in the same frame
 		side?.Dispose();
 		side = null;
 		try
@@ -240,25 +307,19 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 			local = new BoneTransform[found.Rig.BoneCount];
 			this.model = new BoneTransform[found.Rig.BoneCount];
 			side = new SideAnimations( Renderer );
-			player = new MotionPlayer( found.Rig, found.Machine, clip => motion.Clip( found, clip ) );
-			foreach ( var (variable, value) in early ) player.SetVariable( variable, value );
-			early.Clear();
+			player = new MotionPlayer( found.Rig, found.Machine, clip => motion.Clip( found, clip ) ) { Speed = Speed };
+			// Everything set so far, also before the object was switched off. What was set here is the more exact.
+			foreach ( var (variable, value) in Variables ) player.SetVariable( variable, value );
+			foreach ( var (variable, value) in values ) player.SetVariable( variable, value );
 			if ( IsProxy )
 			{
 				// Everything the owner said has to be heard again.
 				heard = "";
 				orders.Clear();
+				asked.Clear();
 				return;
 			}
-			if ( orders.All( o => o.Name is null ) ) Begin();
-			else
-			{
-				// A state asked for before the machine was known may belong to a higher layer.
-				var waiting = orders.ToArray();
-				orders.Clear();
-				for ( int i = 0; i < waiting.Length; i++ )
-					if ( waiting[i].Name is not null ) Give( waiting[i].IsClip ? i : LayerOf( waiting[i].Name ), waiting[i] );
-			}
+			Resume();
 		}
 		catch ( Exception e )
 		{
@@ -268,6 +329,32 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 		{
 			preparing = false;
 		}
+	}
+
+	/// <summary>Starts what the files were waited for with.</summary>
+	void Resume()
+	{
+		// What played before the object was switched off goes on from where it would be by now.
+		for ( int i = 0; i < orders.Count; i++ )
+		{
+			var order = orders[i];
+			if ( order.Name is null ) continue;
+			// A state of the machine of another model is nothing to this one.
+			if ( !order.IsClip && order.Name != "" && player.Machine?.FindState( order.Name ) is null ) orders[i] = order with { Name = null };
+			else Carry( i, order, MathF.Max( 0, Time.Now - order.Start ) );
+		}
+		foreach ( var (layer, order) in asked )
+		{
+			int on = layer;
+			if ( on < 0 )
+			{
+				if ( player.Machine?.FindState( order.Name ) is not { } state ) continue;
+				on = LayerOf( state );
+			}
+			Give( on, order with { Start = Time.Now } );
+		}
+		asked.Clear();
+		if ( orders.Count == 0 || orders[0].Name is null ) Begin();
 	}
 
 	void Begin()
@@ -285,32 +372,71 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 		if ( !Renderer.IsValid() || Renderer.Model is not { } now || now.BoneCount == 0 ) return false;
 		if ( readyFor != now && !preparing ) _ = Prepare( now );
 		if ( player is null || readyFor != now || !Renderer.SceneModel.IsValid() ) return false;
+		player.Speed = Speed; // before anything is heard: joining part-way counts it
 		if ( IsProxy ) Listen();
 		else if ( Shared == "" ) Share(); // the game may have gone online after the first clip began
-		player.Speed = Speed;
 		ragdoll = Components.Get<ModelPhysics>( FindMode.EnabledInSelfAndDescendants );
 		if ( ragdoll is { MotionEnabled: false } or { PhysicsWereCreated: false } ) ragdoll = null;
+		every = Every();
 		return true;
 	}
 
-	/// <summary>Works out the pose and hands it to the renderer. On any thread.</summary>
+	/// <summary>Every how many frames the bones are worked out, by how large the model is in the view of the main camera.</summary>
+	int Every()
+	{
+		// Root motion moves the object, a handler may count its calls, and the editor looks through a camera of its own.
+		if ( ApplyRootMotion || Posing is not null || Scene.IsEditor || Scene.Camera is not { Orthographic: false } eye ) return 1;
+		var box = Renderer.Bounds;
+		var size = box.Size;
+		float across = eye.WorldPosition.Distance( box.Center ) * 2 * MathF.Tan( eye.FieldOfView * MathF.PI / 360 );
+		float share = MathF.Max( size.x, MathF.Max( size.y, size.z ) ) / MathF.Max( across, 1 );
+		return share < QuarterBelow ? 4 : share < HalfBelow ? 2 : 1;
+	}
+
+	/// <summary>Moves the states on and, when it is this frame's turn, the bones. On any thread.</summary>
 	internal void Work( float seconds )
 	{
-		var target = Renderer.SceneModel;
 		if ( ragdoll is not null )
 		{
-			Hang( target );
+			Hang( Renderer.SceneModel );
 			return;
 		}
 		player.Update( seconds );
+		unposed += seconds;
+		stale = true;
+		if ( !posed || ++beat % every == 0 ) Shape();
+	}
+
+	/// <summary>Works the bones out now if this frame left them out.</summary>
+	void CatchUp()
+	{
+		// While all are being worked on at once, another one's bones are not to be touched.
+		if ( stale && !HedgehogMotionSystem.Working && player is not null && ragdoll is null && Renderer.IsValid() && Renderer.SceneModel.IsValid() ) Shape();
+	}
+
+	/// <summary>Works out the pose and hands it to the renderer.</summary>
+	void Shape()
+	{
+		float seconds = unposed;
+		(unposed, stale, posed) = (0, false, true);
+		var target = Renderer.SceneModel;
 		player.Evaluate( local );
 		Pose.LocalToModel( source.Rig.Skeleton.Parents, local, model );
 		var moved = player.RootMotion;
-		RootMotion = He2Space.Transform( moved.Position, moved.Rotation );
+		travel = He2Space.Transform( moved.Position, moved.Rotation );
 
 		fit.Fill( model, pose );
 		loose?.Apply( pose, fit, Renderer.WorldTransform, seconds, player.PhysicsWeight );
-		Posing?.Invoke( this, pose );
+		try
+		{
+			Posing?.Invoke( this, pose );
+		}
+		catch ( Exception e )
+		{
+			// The other models of the scene must not stand still for it.
+			if ( !complained ) Log.Warning( $"A Posing handler failed: {e}" );
+			complained = true;
+		}
 		for ( int i = 0; i < pose.Length; i++ ) target.SetBoneOverride( i, in pose[i] );
 	}
 
@@ -343,32 +469,50 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	/// <summary>On the main thread again: what the clips bring along besides bones, and the news.</summary>
 	internal void After()
 	{
-		if ( ragdoll is not null ) return;
-		var lead = player.Lead();
-		side.Show( lead.Clip?.Extras as SideAnimation[], lead.Seconds );
+		// A listener of another animator may have switched this one off since its pose was worked out.
+		if ( ragdoll is not null || player is null ) return;
+		// Eyes and parts that come and go wait with the bones: they are of no size where the bones do.
+		if ( !stale )
+		{
+			var lead = player.Lead();
+			side.Show( lead.Clip?.Extras as SideAnimation[], lead.Seconds );
+		}
 		if ( ApplyRootMotion && !IsProxy && RootMotion != global::Transform.Zero ) WorldTransform = WorldTransform.ToWorld( RootMotion ).WithScale( WorldScale );
+
+		if ( !IsProxy )
+		{
+			if ( sent.Count > 0 && !player.Starting )
+			{
+				foreach ( var name in sent ) player.Send( name );
+				sent.Clear();
+			}
+			Follow();
+		}
 
 		if ( player.Events.Count == 0 ) return;
 		var news = player.Events.ToArray();
 		player.Events.Clear();
 		foreach ( var e in news )
 		{
-			// What the machine went on to by itself, others learn from here.
-			if ( e.Kind == MotionEventKind.Started && !IsProxy ) Follow();
 			Happened?.Invoke( e );
+			// Switched off or destroyed by that listener: the rest is nobody's business any more.
+			if ( player is null ) break;
 		}
 	}
 
-	/// <summary>Writes down states the machine changed to on its own.</summary>
+	/// <summary>Writes down what the machine changed to on its own, for this object and for everyone who listens.</summary>
 	void Follow()
 	{
 		bool changed = false;
 		for ( int i = 0; i < player.LayerCount; i++ )
 		{
-			var name = player.StateOf( i );
+			// What is still waiting was written down when it was asked for.
+			if ( player.SettledOn( i ) is not { } name ) continue;
 			while ( orders.Count <= i ) orders.Add( default );
 			if ( name == (orders[i].Name ?? "") ) continue;
-			orders[i] = new Order( orders[i].Number + 1, false, name, false, -1, 1, Time.Now );
+			// A layer that fell silent is written like Stop: no state to look up, only a layer to fade out.
+			bool silent = name == "";
+			orders[i] = new Order( orders[i].Number + 1, silent, name, false, silent ? 0.2f : -1, 1, Time.Now );
 			changed = true;
 		}
 		if ( changed ) Share();
@@ -399,6 +543,9 @@ public sealed class HedgehogMotionSystem : GameObjectSystem
 {
 	readonly List<HedgehogAnimator> working = new();
 
+	/// <summary>True while the animators are being worked on, on several threads.</summary>
+	internal static bool Working { get; private set; }
+
 	/// <summary>Milliseconds the last frame took, for all models together.</summary>
 	public static double LastMilliseconds { get; private set; }
 
@@ -412,9 +559,28 @@ public sealed class HedgehogMotionSystem : GameObjectSystem
 			if ( animator.Active && animator.Before() ) working.Add( animator );
 		if ( working.Count == 0 ) return;
 		float seconds = Time.Delta;
-		if ( working.Count == 1 ) working[0].Work( seconds );
-		else Sandbox.Utility.Parallel.For( 0, working.Count, i => working[i].Work( seconds ) );
-		foreach ( var animator in working ) animator.After();
+		Working = true;
+		try
+		{
+			if ( working.Count == 1 ) working[0].Work( seconds );
+			else Sandbox.Utility.Parallel.For( 0, working.Count, i => working[i].Work( seconds ) );
+		}
+		finally
+		{
+			Working = false;
+		}
+		foreach ( var animator in working )
+		{
+			// A listener that throws must not cost the others their events.
+			try
+			{
+				animator.After();
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"Animation events: {e}" );
+			}
+		}
 		LastMilliseconds = System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 	}
 }

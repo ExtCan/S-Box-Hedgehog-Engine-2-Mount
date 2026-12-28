@@ -5,8 +5,8 @@ using System.IO;
 
 /// <summary>
 /// Read-only access to one game's data folder (for Shadow Generations, <c>image/x64/raw</c>). Paths are relative to that
-/// folder and use '/' separators. In s&amp;box this wraps the Steam app's <c>BaseFileSystem</c>; the harness wraps a
-/// physical directory. Implementations must allow concurrent calls from several threads.
+/// folder and use '/' separators. In s&amp;box this wraps the Steam app's <c>BaseFileSystem</c>; a tool can wrap a
+/// plain directory. Implementations must allow concurrent calls from several threads.
 /// </summary>
 public interface IGameFiles
 {

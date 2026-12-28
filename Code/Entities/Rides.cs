@@ -48,7 +48,7 @@ public sealed class StageRails : GameObjectSystem<StageRails>
 				// Only from above, and not again right after the end.
 				if ( Vector3.Dot( feet - place.Position, place.Up ) < -0.25f * He2Space.Scale ) continue;
 				if ( !rail.Closed && (along >= 0 ? rail.Length - at : at) < He2Space.Scale ) continue;
-				if ( StageActor.Of( body.GameObject ) is { Riding: false } who )
+				if ( StageActor.Of( body.GameObject ) is { } who && (!who.Riding || who is StageActor { Grinding: false }) )
 				{
 					who.Ride( rail, at, along == 0 ? 1 : along );
 					StageSounds.Play( body.GameObject, "sd_rail_contact" );

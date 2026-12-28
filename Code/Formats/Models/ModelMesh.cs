@@ -7,7 +7,7 @@ using System.IO;
 using System.Numerics;
 
 /// <summary>
-/// Render slot of a mesh inside its <see cref="MeshGroup"/> (notes/model.md 4.3): opaque = depth write, no alpha;
+/// Render slot of a mesh inside its <see cref="MeshGroup"/> : opaque = depth write, no alpha;
 /// transparent = alpha-blended and sorted (the material's blend mode picks normal/additive...); punch-through =
 /// alpha-tested with the material's threshold; special = a named extra slot (never used in SxSG).
 /// </summary>

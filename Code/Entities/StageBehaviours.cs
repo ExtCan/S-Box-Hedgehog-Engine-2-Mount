@@ -90,7 +90,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				break;
 			}
 			case "ThroughFloor": Solid(); Moving(); go.AddComponent<OneWayGimmick>(); break;
-			case "AmoebaFloor" or "DoomsEyeFloor" or "DoomsEyeRoad":
+			case "AmoebaFloor" or "DoomsEyeFloor" or "DoomsEyeRoad" or "PBDFinalDoomsEyeRoad":
 				Solid();
 				Moving();
 				break;
@@ -189,6 +189,8 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				break;
 			}
 			case "LayerVolume" or "LayerTrigger": Volume(); go.AddComponent<LayerGimmick>(); break;
+			case "InputGuideVolume": Volume(); go.AddComponent<InputGuideGimmick>(); break;
+			case "VibrationVolume": Volume(); go.AddComponent<VibrationGimmick>(); break;
 			case "ChangeBGMTrigger": Volume(); go.AddComponent<MusicGimmick>(); break;
 			case "ConversationVolume" or "MultipleConversationVolume": Volume(); go.AddComponent<VoiceGimmick>(); break;
 			case "ChangeSEAisacVolume": Volume(); go.AddComponent<EchoGimmick>(); break;
@@ -252,6 +254,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				break;
 			}
 			case "PointLight": Lamp(); break;
+			case "BrokenBattery": go.AddComponent<EffectGimmick>().Effects = "ef_ob_bigbattery_collapse01"; break;
 
 			case "Gismo": Gismo(); break;
 			case "DestructibleWall" or "WhiteSpaceDestructibleWall":
@@ -278,11 +281,22 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				// Players hover beside walls too, so running into it is noticed by a space around it.
 				if ( info.Class is "StainedGlass" or "DSurfSpinBreak" ) Around( parts.FirstOrDefault().Part?.Model, 1.2f );
 				break;
-			case "SpearTarget" or "AmoebaTarget":
+			case "SpearTarget" or "AmoebaTarget" or "AmoebaTargetGenerator":
 				Ball( p.Number( "radius", 1 ), trigger: false );
-				Breakable( info.Class == "SpearTarget" ? "obj_speartarget_exp" : "obj_amoebatarget_exp", 1 );
-				Mover( "" );
+				// Amoeba targets grow back.
+				Breakable( info.Class == "SpearTarget" ? "obj_speartarget_exp" : "obj_amoebatarget_exp", 1 ).Respawn = info.Class == "SpearTarget" ? 0 : p.Number( "respawnTime" );
+				if ( info.Class == "AmoebaTargetGenerator" ) { Loose(); go.AddComponent<GeneratedGimmick>(); }
+				else Mover( "" );
 				break;
+			case "AmoebaBlockGenerator":
+			{
+				var size = p.Vector( "blockSize", System.Numerics.Vector3.One );
+				Block( size );
+				Stretch( Size( size ) );
+				Loose();
+				go.AddComponent<GeneratedGimmick>();
+				break;
+			}
 
 			case "Thorn":
 			{
@@ -398,6 +412,8 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 			}
 			case "SpringPole": Trigger( 0.6f, 0.6f, 2.6f, z: -1.3f ); go.AddComponent<SpringPoleGimmick>(); break;
 		}
+		// Fixed shapes tell nobody what ran into them.
+		if ( go.GetComponent<BreakableGimmick>( true ).IsValid() ) Loose();
 		// The rest only waits to be called.
 		if ( (p.Flag( "isHideUntilEvent" ) || p.Flag( "isWaitAppear" )) && !go.GetComponent<StageGimmick>( true ).IsValid() ) go.AddComponent<AppearGimmick>();
 	}
@@ -429,7 +445,8 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 	void Mover( string prefix )
 	{
 		var type = p.Text( prefix + "moveType" );
-		if ( type is "" or "MOVE_NONE" or "FIXED" ) return;
+		bool turns = p.Number( prefix + "rotSpeed" ) != 0 || p.Number( prefix + "rotSpeedEvent" ) != 0;
+		if ( type is "" or "MOVE_NONE" or "FIXED" && !turns ) return;
 		go.AddComponent<MoverGimmick>().Prefix = prefix;
 		foreach ( var collider in go.GetComponentsInChildren<Collider>( true ) ) collider.Static = false;
 	}
@@ -492,8 +509,6 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 		(it.Pieces, it.Cue, it.Health) = (parts.LastOrDefault().Part?.Model, cue, health);
 		it.PieceLife = p.Number( "lifeTime", p.Number( "debrisLifeTime", 1 ) );
 		it.PieceGravity = p.Number( "gravity", p.Number( "debrisGravity", 10 ) );
-		// Fixed shapes tell nobody what ran into them.
-		Loose();
 		// The names are in the game's code, by class.
 		it.Effects = info.Class switch
 		{
@@ -505,7 +520,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 			"StainedGlass" => "ef_ob_stainedglass_break01",
 			"DSurfSpinBreak" => "ef_ob_surfspinbox_break01",
 			"SpearTarget" => "ef_ob_chaossprobj_break01",
-			"AmoebaTarget" => "ef_bo_devildoom_amoebaobj01_exp01",
+			"AmoebaTarget" or "AmoebaTargetGenerator" => "ef_bo_devildoom_amoebaobj01_exp01",
 			_ => null,
 		};
 		return it;
@@ -550,6 +565,18 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 		if ( model is null || load( model ) is not { } shape ) return;
 		var box = go.AddComponent<BoxCollider>();
 		(box.Scale, box.Center, box.IsTrigger) = (shape.Bounds.Size + more * M, shape.Bounds.Center, true);
+	}
+
+	/// <summary>Makes the model fill a box around the object; the size in this engine's units.</summary>
+	void Stretch( Vector3 size )
+	{
+		foreach ( var (part, holder) in parts )
+		{
+			if ( part.Model is not { } path || load( path ) is not { } model ) continue;
+			var bounds = model.Bounds;
+			holder.LocalScale = new Vector3( size.x / MathF.Max( bounds.Size.x, 1 ), size.y / MathF.Max( bounds.Size.y, 1 ), size.z / MathF.Max( bounds.Size.z, 1 ) );
+			holder.LocalPosition = -bounds.Center * holder.LocalScale;
+		}
 	}
 
 	float Height() => parts.Count > 0 && parts[0].Part.Model is { } path && load( path ) is { } model ? model.Bounds.Size.z : 4 * M;

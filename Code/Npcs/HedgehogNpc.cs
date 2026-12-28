@@ -118,6 +118,8 @@ public abstract class HedgehogNpc : BaseNpc
 	protected bool DieWith( IEnumerator how )
 	{
 		Dying = true;
+		// A save made now would bring it back with no health left, standing and past being hit.
+		GameObject.Flags |= GameObjectFlags.NotSaved;
 		Routine.Start( Then( how ) );
 		return true;
 	}
@@ -243,8 +245,9 @@ public abstract class HedgehogNpc : BaseNpc
 		if ( Application.IsHeadless || Mount is null ) return;
 		// Cues for charging or being stunned go on for ever: those move along and end with what they belong to.
 		bool endless = He2Audio.Find( Mount, cue, Home ).Cue?.IsInfinite == true;
-		if ( !endless ) He2Audio.PlayAt( Mount, cue, Middle, 1, Home );
-		else if ( !Dying && He2Audio.PlayOn( Mount, cue, GameObject, Vector3.Up * Size.z, 1, Home ) is { } sound ) lasting.Add( (sound, null, Time.Now + 0.3f) );
+		if ( !endless ) { He2Audio.PlayAt( Mount, cue, Middle, 1, Home ); return; }
+		for ( int i = lasting.Count - 1; i >= 0; i-- ) if ( lasting[i].Sound.Name == cue ) { lasting[i].Sound.Stop(); lasting.RemoveAt( i ); }
+		if ( !Dying && He2Audio.PlayOn( Mount, cue, GameObject, Vector3.Up * Size.z, 1, Home ) is { } sound ) lasting.Add( (sound, null, Time.Now + 0.3f) );
 	}
 
 	readonly List<(CuePlayback Sound, string Act, float From)> lasting = new();

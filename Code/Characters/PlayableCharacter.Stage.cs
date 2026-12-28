@@ -75,6 +75,81 @@ public sealed partial class PlayableCharacter : IStageActor
 	[Rpc.Owner]
 	void FallOwner() => Return();
 
+	// ---------------------------------------------------------------- stretches a stage steers
+
+	StagePath runway, bend;
+	float runSpeed, runWidth;
+	MotionButtons banned;
+
+	/// <summary>Runs on by himself along a path; the stick only moves him to its sides.</summary>
+	bool IStageActor.Autorun( StagePath path, float speed, float width )
+	{
+		if ( IsProxy ) AutorunOwner( path, speed, width );
+		else (runway, runSpeed, runWidth) = (path, speed, width);
+		return true;
+	}
+
+	[Rpc.Owner]
+	void AutorunOwner( StagePath path, float speed, float width ) => (runway, runSpeed, runWidth) = (path, speed, width);
+
+	void IStageActor.Assist( StagePath path )
+	{
+		if ( IsProxy ) AssistOwner( path );
+		else bend = path;
+	}
+
+	[Rpc.Owner]
+	void AssistOwner( StagePath path ) => bend = path;
+
+	void IStageActor.Allow( string move, bool allowed )
+	{
+		if ( IsProxy ) AllowOwner( move, allowed );
+		else Ban( move, allowed );
+	}
+
+	[Rpc.Owner]
+	void AllowOwner( string move, bool allowed ) => Ban( move, allowed );
+
+	/// <summary>The keys of a move the stage names. Moves without a key of their own, such as wall running, can't be held back.</summary>
+	void Ban( string move, bool allowed )
+	{
+		bool Named( string part ) => move?.Contains( part, StringComparison.OrdinalIgnoreCase ) == true;
+		var button = Named( "TimeStop" ) ? MotionButtons.ChaosControl : Named( "Boost" ) ? MotionButtons.Boost : Named( "Homing" ) ? MotionButtons.Attack
+			: Named( "Spear" ) ? MotionButtons.ChaosSpear : Named( "Stomp" ) || Named( "Slid" ) ? MotionButtons.Stomp : Named( "Step" ) ? MotionButtons.StepLeft | MotionButtons.StepRight
+			: Named( "Drift" ) ? MotionButtons.Drift : Named( "Jump" ) ? MotionButtons.Jump : MotionButtons.None;
+		banned = allowed ? banned & ~button : banned | button;
+	}
+
+	bool IStageActor.WantsJump => !IsProxy && (pressed & MotionButtons.Jump) != 0;
+	bool IStageActor.WantsAttack => !IsProxy && (pressed & MotionButtons.Attack) != 0;
+
+	/// <summary>Where the stage wants him to go, given where the player steers: a direction in the world and how hard.</summary>
+	(Vector3 Way, float Push) Steered( Vector3 way, float push )
+	{
+		const float M = He2Space.Scale;
+		if ( runway.IsValid() && runway.Nearest( Middle, 50 * M, out float at ) )
+		{
+			if ( !runway.Closed && at >= runway.Length - M ) runway = null;
+			else
+			{
+				// A point a little ahead on the path, moved to the side as far as the stick says.
+				var there = runway.At( at + MathF.Max( 4 * M, Speed.Length * 0.2f ) );
+				var side = Vector3.Cross( there.Up, there.Forward ).Normal;
+				way = (there.Position + side * (stick.y * runWidth) - Feet).Normal;
+				if ( runSpeed > 0 && motion.Grounded && Speed.Length < runSpeed )
+					motion.Launch( new MotionLaunch { Velocity = MotionSpace.Metres( there.Forward * runSpeed ), Grounded = true } );
+				return (way, 1);
+			}
+		}
+		// A bend taken forwards turns him along, so that it needn't be steered by hand.
+		if ( push > 0 && bend.IsValid() && bend.Nearest( Middle, 50 * M, out float along ) )
+		{
+			var ahead = bend.At( along + MathF.Max( 4 * M, Speed.Length * 0.2f ) ).Forward;
+			if ( Vector3.Dot( way, ahead ) > 0.3f ) way = (way + ahead * 2).Normal;
+		}
+		return (way, push);
+	}
+
 	/// <summary>Seconds he lies there before it goes on. Ours: the game leaves that to its menus.</summary>
 	const float DeadTime = 2;
 
@@ -98,6 +173,8 @@ public sealed partial class PlayableCharacter : IStageActor
 	void Return()
 	{
 		if ( motion is null ) return;
+		// What held him there is behind him now.
+		(runway, bend, banned) = (null, null, MotionButtons.None);
 		motion.Respawn();
 		Show();
 		Put( MotionSpace.Units( motion.Position ), Up );

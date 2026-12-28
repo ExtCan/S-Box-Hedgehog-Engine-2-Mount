@@ -5,7 +5,7 @@ using System.Numerics;
 
 /// <summary>
 /// The camera behind the player where no stage camera has a say. Its numbers are the game's; how they work together is
-/// worked out from their names and units, because the game's own code for it can't be read (see notes/camera.md).
+/// worked out from their names and units, because the game's own code for it can't be read.
 /// </summary>
 public sealed class FollowCamera : StageCamera
 {

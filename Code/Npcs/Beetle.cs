@@ -22,6 +22,7 @@ public sealed class Beetle : HedgehogEnemy
 	protected override IEnumerator Live()
 	{
 		Mover.Flies = true;
+		Hum = "enm_beetle_move";
 		while ( true )
 		{
 			if ( Gun && Target.IsValid() ) yield return Shoot();
@@ -59,16 +60,25 @@ public sealed class Beetle : HedgehogEnemy
 			bool always = P.Is( "barrierParam.deploymentType", "Always" );
 			Barrier = always || !Barrier;
 			barrierTurn = always ? float.MaxValue : P.Number( Barrier ? "barrierParam.barrierTime" : "barrierParam.barrierInterval" );
-			if ( Barrier ) Say( "enm_beetle_barrier" );
 		}
 		if ( Barrier ) HitAround( Middle, Size.x + 0.4f * M, "zako_enemy_attack" );
 		base.Think();
+	}
+
+	CuePlayback crackle;
+
+	protected override void OnDisabled()
+	{
+		crackle?.Stop();
+		base.OnDisabled();
 	}
 
 	void BarrierChanged( bool was, bool now )
 	{
 		if ( Application.IsHeadless ) return;
 		if ( lightning.IsValid() ) lightning.Stop();
+		crackle?.Stop();
+		crackle = now && Mount is not null ? He2Audio.PlayOn( Mount, "enm_beetle_barrier", GameObject, Vector3.Up * Size.z, 1, Home ) : null;
 		lightning = now ? He2Effects.PlayOnBone( Renderer, "Hips", Mount, Home, "ef_en_monobeetle_spark_loop01" ) : null;
 	}
 

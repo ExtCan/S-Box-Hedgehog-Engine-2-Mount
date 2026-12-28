@@ -79,7 +79,8 @@ sealed class He2StockClip
 
 		var result = new He2StockClip { name = name.Split( '@' )[1] };
 		int count = Math.Clamp( (int)MathF.Round( clip.Duration * FrameRate ), 1, MaxFrames );
-		result.rate = clip.Duration > 0 && clip.Duration * FrameRate < MaxFrames ? count / clip.Duration : FrameRate;
+		// A long clip gets fewer frames a second, never a shorter pass: it loops.
+		result.rate = clip.Duration > 0 ? count / clip.Duration : FrameRate;
 		var sampler = new AnimationSampler( clip );
 		var local = new BoneTransform[clip.TrackCount];
 		var model = new BoneTransform[clip.TrackCount];

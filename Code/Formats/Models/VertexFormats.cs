@@ -29,9 +29,8 @@ public enum VertexUsage : byte
 /// multi-byte value is big-endian. SxSG uses only <see cref="Float3"/> (positions), <see cref="Dec3N"/> (normals,
 /// tangents, binormals), <see cref="Float16_2"/> and <see cref="Float2"/> (UVs), <see cref="UByte4N"/> (colours, blend
 /// weights), <see cref="UByte4"/> and <see cref="UShort4"/> (blend indices) and <see cref="Float4"/> (VAT data in the
-/// colour slot); the other codes are decoded the way the reference tool he2model.py decodes them (HE1/Forces-era data,
-/// not exercised by SxSG; checked bit-exact against it on synthetic vertices by the harness command
-/// <c>model-compare formats</c>).
+/// colour slot); the other codes (HE1/Forces-era data, not exercised by SxSG) are decoded by the usual rules of their
+/// types and have only been checked on made-up vertices.
 /// </summary>
 public enum VertexFormat : uint
 {
@@ -231,7 +230,7 @@ public static class VertexCodec
 	/// <summary>
 	/// Decodes one value (big-endian) into (x, y, z, w) in natural component order. Missing components are 0 and a
 	/// missing w is 1. Integer formats give their integer values; normalized formats are scaled to [0, 1] or [-1, 1]
-	/// (the same arithmetic as he2model.py, so results are bit-identical). <see cref="VertexFormat.D3DColor"/> is
+	/// <see cref="VertexFormat.D3DColor"/> is
 	/// returned as (R, G, B, A). Throws <see cref="NotSupportedException"/> for an unknown code.
 	/// </summary>
 	public static Vector4 Decode( VertexFormat format, ReadOnlySpan<byte> s )

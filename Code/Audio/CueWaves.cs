@@ -20,7 +20,8 @@ static class CueWaves
 	/// <summary>The sound file of a voice's wave. Main thread only.</summary>
 	public static Task<SoundFile> Get( He2Mount mount, CuePlanVoice voice )
 	{
-		var name = $"he2/{mount.Ident}/{voice.Sheet.FileName}/{voice.WaveformIndex}";
+		// The sheet's path: two sheets may share a file name
+		var name = $"he2/{mount.Ident}/{voice.Sheet.Path}/{voice.WaveformIndex}";
 		if ( IsPanned( voice ) ) name += $"/{MathF.Round( voice.PanAngle * 10 )}";
 		if ( files.TryGetValue( name, out var task ) && !task.IsFaulted && !task.IsCanceled ) return task;
 		return files[name] = Load( name, voice, mount.Sounds.Key );

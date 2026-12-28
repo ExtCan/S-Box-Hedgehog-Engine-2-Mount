@@ -12,7 +12,7 @@ using System.Buffers.Binary;
 /// <item><see cref="DecodeFloat"/>: every format as linear float RGBA (BC6H through <see cref="Bc6h"/>, half and
 /// float formats, R11G11B10F, 16-bit and 10-bit UNORM; one-channel formats replicated to grey);</item>
 /// <item><see cref="Preview"/>: LDR as stored, HDR exposure-scaled, clamped and encoded linear -&gt; sRGB for display
-/// (auto exposure divides by the 95th percentile of the mean of R, G, B, as tools/ntsp.py does).</item>
+/// (auto exposure divides by the 95th percentile of the mean of R, G, B).</item>
 /// </list>
 /// Not needed for rendering: s&amp;box uploads every SxSG format as stored except BC6H_SF16 (see <see cref="TextureUpload"/>).
 /// </summary>

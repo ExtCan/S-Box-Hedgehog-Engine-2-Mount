@@ -26,7 +26,11 @@ public abstract partial class He2Mount
 		}
 	}
 
-	partial void ShutdownCharacters() => PlayableCharacter.Forget();
+	partial void ShutdownCharacters()
+	{
+		PlayableCharacter.Forget();
+		StageSurfaces.Forget();
+	}
 }
 
 /// <summary>Builds a character to stand in the world and be played.</summary>

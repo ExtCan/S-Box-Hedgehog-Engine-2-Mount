@@ -135,7 +135,7 @@ public sealed class RflFile
 	}
 
 	/// <summary>
-	/// Chooses the root class of a reflection data file (notes/rfl.md 6.3):
+	/// Chooses the root class of a reflection data file :
 	/// <list type="number">
 	/// <item>the known-file map (<see cref="RflTemplates.KnownRflClass"/>), unless <paramref name="useFileMap"/> is false;</item>
 	/// <item>the fixed class of a REF2 resource type (<see cref="RflTemplates.KnownResourceClass"/>, by

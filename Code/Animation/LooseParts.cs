@@ -21,12 +21,15 @@ sealed class LooseParts
 	}
 
 	const float StepsPerSecond = 240;
+	/// <summary>Seconds from no bend at all to all of it. The game's own rate isn't known.</summary>
+	const float WeightSeconds = 0.2f;
 
 	readonly Part[] parts;
 	readonly int[] partOfBone;
 	readonly Transform[] before;
 	readonly bool[] moved;
 	bool settled;
+	float shown = -1; // the weight applied now, below zero before the first pose
 
 	LooseParts( Part[] parts, int bones )
 	{
@@ -74,13 +77,15 @@ sealed class LooseParts
 	static float Low( PbaLimit l ) => l.Mode == PbaLimitMode.Enabled ? l.Low : l.Mode == PbaLimitMode.Disabled ? 0 : -MathF.PI;
 	static float High( PbaLimit l ) => l.Mode == PbaLimitMode.Enabled ? l.High : l.Mode == PbaLimitMode.Disabled ? 0 : MathF.PI;
 
-	/// <summary>Swings on by some seconds and bends the pose, by <paramref name="weight"/>.</summary>
+	/// <summary>Swings on by some seconds and bends the pose, by a weight on its way to <paramref name="weight"/>.</summary>
 	public void Apply( Transform[] pose, He2Pose fit, Transform world, float seconds, float weight )
 	{
-		if ( seconds <= 0 ) return;
-		int steps = Math.Clamp( (int)MathF.Ceiling( seconds * StepsPerSecond ), 1, 24 );
-		float dt = MathF.Min( seconds, 0.1f ) / steps;
+		// With no time passed nothing swings on, but the pose is fresh from the clip and still has to be bent.
+		int steps = seconds > 0 ? Math.Clamp( (int)MathF.Ceiling( seconds * StepsPerSecond ), 1, 24 ) : 0;
+		float dt = steps > 0 ? MathF.Min( seconds, 0.1f ) / steps : 0;
 		pose.CopyTo( before, 0 );
+		// States set the weight at once while their poses cross-fade: taken as it comes, a bent quill would jump.
+		shown = shown < 0 ? weight : MathX.Approach( shown, weight, seconds / WeightSeconds );
 		for ( int i = 0; i < pose.Length; i++ )
 		{
 			int parent = fit.ParentOf( i ), index = partOfBone[i];
@@ -91,14 +96,18 @@ sealed class LooseParts
 			if ( index < 0 ) continue;
 
 			ref var part = ref parts[index];
-			var turn = world.Rotation * pose[i].Rotation;
-			var place = world.PointToWorld( pose[i].Position ) / He2Space.Scale + turn * part.Centre;
-			var velocity = settled ? (place - part.Place) / seconds : Vector3.Zero;
-			var push = settled ? (velocity - part.Velocity) / seconds : Vector3.Zero;
-			(part.Place, part.Velocity) = (place, velocity);
-			// Being set down somewhere else is not a blow.
-			if ( push.Length > 400 ) push = Vector3.Zero;
-			var torque = Vector3.Cross( part.Centre, turn.Inverse * -push ) * part.Mass;
+			var torque = Vector3.Zero;
+			if ( steps > 0 )
+			{
+				var turn = world.Rotation * pose[i].Rotation;
+				var place = world.PointToWorld( pose[i].Position ) / He2Space.Scale + turn * part.Centre;
+				var velocity = settled ? (place - part.Place) / seconds : Vector3.Zero;
+				var push = settled ? (velocity - part.Velocity) / seconds : Vector3.Zero;
+				(part.Place, part.Velocity) = (place, velocity);
+				// Being set down somewhere else is not a blow.
+				if ( push.Length > 400 ) push = Vector3.Zero;
+				torque = Vector3.Cross( part.Centre, turn.Inverse * -push ) * part.Mass;
+			}
 			for ( int s = 0; s < steps; s++ )
 			{
 				part.Speed += (torque - part.Bend * part.Stiffness) / part.Inertia * dt;
@@ -109,9 +118,9 @@ sealed class LooseParts
 				if ( part.Bend.y != next.y ) part.Speed.y = 0;
 				if ( part.Bend.z != next.z ) part.Speed.z = 0;
 			}
-			var bend = part.Bend * weight;
+			var bend = part.Bend * shown;
 			if ( bend.Length > 0.0001f ) pose[i].Rotation = pose[i].Rotation * Rotation.FromAxis( bend.Normal, bend.Length * 180 / MathF.PI );
 		}
-		settled = true;
+		settled |= steps > 0;
 	}
 }

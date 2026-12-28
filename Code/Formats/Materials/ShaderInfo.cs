@@ -17,7 +17,7 @@ public enum ShaderTextureKind
 }
 
 /// <summary>How the pixel shader gets a texture's UVs. Whatever the route, a port samples a material texture with
-/// vertex UV set = its <see cref="MaterialTexture.TexcoordIndex"/> (material.md 3.1): both engine mechanisms do that.</summary>
+/// vertex UV set = its <see cref="MaterialTexture.TexcoordIndex"/> : both engine mechanisms do that.</summary>
 public enum UvRouting
 {
 	/// <summary>Not from a UV interpolant the material picks: computed (matcap, projection) or effect-driven.</summary>
@@ -405,15 +405,16 @@ public sealed class ShaderInfo
 /// <summary>
 /// Loads <see cref="ShaderInfo"/> for material shaders from the game's archives (<c>&lt;name&gt;.shader-list</c>,
 /// <c>&lt;name&gt;.pso</c> and the vertex shader's <c>.vso</c>, preferring archives whose key starts with
-/// NeedleShader) and caches the results. Thread-safe; parsing happens outside the lock, so two threads may build the
-/// same entry once each (the first stored wins). <see cref="Clear"/> drops the cache (call on shutdown / hotload).
+/// NeedleShader) and caches the results. Thread-safe: each shader is built once, by whoever asks first, while the others
+/// wait for it (a stage asks for all its materials at once). A shader that can't be read is read once and throws the same
+/// for every material. <see cref="Clear"/> drops the cache (call on shutdown / hotload).
 /// </summary>
 public sealed class ShaderCatalog
 {
 	readonly PacLibrary library;
 	readonly bool scanComponents;
 	readonly object gate = new();
-	readonly Dictionary<string, ShaderInfo> cache = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, Lazy<ShaderInfo>> cache = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <param name="library">The game's archives.</param>
 	/// <param name="scanComponents">Decode every variant's token stream to find the components read (slower; about
@@ -428,16 +429,10 @@ public sealed class ShaderCatalog
 	public ShaderInfo Get( string shaderName )
 	{
 		if ( string.IsNullOrEmpty( shaderName ) ) return null;
+		Lazy<ShaderInfo> info;
 		lock ( gate )
-			if ( cache.TryGetValue( shaderName, out var cached ) ) return cached;
-
-		var info = Build( shaderName );
-		lock ( gate )
-		{
-			if ( cache.TryGetValue( shaderName, out var existing ) ) return existing;
-			cache[shaderName] = info;
-		}
-		return info;
+			if ( !cache.TryGetValue( shaderName, out info ) ) cache[shaderName] = info = new Lazy<ShaderInfo>( () => Build( shaderName ) );
+		return info.Value;
 	}
 
 	public void Clear()

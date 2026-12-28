@@ -47,6 +47,7 @@ public sealed class GondolaGimmick : StageGimmick
 	Vector3 home, end;
 	float stoodAt = float.NegativeInfinity, boardedAt;
 	int way;
+	float pace;
 
 	internal override bool Busy => way != 0;
 
@@ -72,13 +73,15 @@ public sealed class GondolaGimmick : StageGimmick
 		int now = left.IsNearZeroLength || ridden && Time.Now < boardedAt + P.Number( "waitTimeToRise" ) ? 0 : left.z >= 0 ? 1 : -1;
 		if ( now != way && now != 0 ) Sound( now > 0 ? "obj_z05_updawngondola_up" : "obj_z05_updawngondola_dawn" );
 		way = now;
+		// Sets off gently, so that nobody is left standing where it was. The second this takes is an estimate.
+		pace = way == 0 ? 0 : MathF.Min( 1, pace + Time.Delta );
 		if ( way == 0 ) return;
 		float upright = P.Number( way > 0 ? "upwardMovementSpeed" : "downwardMovementSpeed" ) * M, level = P.Number( "horizontalMovementSpeed" ) * M;
 		var flat = left.WithZ( 0 );
 		// Both ways at their own speeds; one that has no speed of its own keeps step with the other.
 		float seconds = MathF.Max( upright > 0 ? MathF.Abs( left.z ) / upright : 0, level > 0 ? flat.Length / level : 0 );
 		if ( seconds <= Time.Delta ) WorldPosition = goal;
-		else WorldPosition += left * (Time.Delta / seconds);
+		else WorldPosition += left * (pace * Time.Delta / seconds);
 	}
 }
 

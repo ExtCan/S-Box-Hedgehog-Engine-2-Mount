@@ -34,7 +34,7 @@ public sealed class PickupGimmick : StageGimmick
 
 	protected override void Touched( IStageActor who )
 	{
-		if ( taken ) return;
+		if ( taken || !who.Collects ) return;
 		Hide();
 		who.Collect( Item, Amount );
 		StageSounds.Play( GameObject, Cue );
@@ -131,6 +131,7 @@ static class StageRings
 			ball.Radius = 0.3f * He2Space.Scale;
 			go.Tags.Add( "debris" );
 			go.AddComponent<StageDebris>().Life = 4;
+			go.AddComponent<DroppedRing>();
 			var body = go.AddComponent<Rigidbody>();
 			body.Velocity = (Rotation.FromYaw( 360f * i / count ).Forward * 5 + Vector3.Up * 8) * He2Space.Scale;
 		}
@@ -143,6 +144,36 @@ static class StageRings
 		if ( Sandbox.Mounting.Directory.Get( "shadowgenerations" )?.GetByPath( "mount://shadowgenerations/stage/ObjectStage/cmn_obj_ring.vmdl" ) is not { } loader ) return;
 		if ( await loader.GetOrCreate() is not Model model ) return;
 		foreach ( var renderer in renderers.Where( r => r.IsValid() ) ) (renderer.Model, renderer.Enabled) = (model, true);
+	}
+}
+
+/// <summary>A ring that flew out of someone who was hit. For as long as it lasts, a player can have it back.</summary>
+[Title( "Dropped Ring" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "paid" )]
+public sealed class DroppedRing : Component
+{
+	// Seconds before it can be taken, so whoever just lost it doesn't have it back at once. An estimate: the game's own delay
+	// is in no file.
+	const float Wait = 0.8f;
+	TimeSince age;
+
+	protected override void OnEnabled() => age = 0;
+
+	protected override void OnFixedUpdate()
+	{
+		if ( age < Wait ) return;
+		// Looked for by distance: the ring's own collider is debris, which players pass through.
+		float reach = StageRules.Current.RingReach;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>().ToArray() )
+		{
+			if ( player.IsProxy ) continue;
+			var beside = player.WorldPosition + Vector3.Up * (WorldPosition.z - player.WorldPosition.z).Clamp( 0, player.CurrentHeight );
+			if ( beside.Distance( WorldPosition ) > reach || StageActor.Of( player.GameObject ) is not { } who ) continue;
+			who.Collect( StageItem.Ring, 1 );
+			StageSounds.Play( GameObject, "obj_ring" );
+			StageSounds.Effect( GameObject, "ef_ob_ring_get01" );
+			GameObject.Destroy();
+			return;
+		}
 	}
 }
 

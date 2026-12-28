@@ -39,7 +39,7 @@ public static class CuePan
 {
 	/// <summary>
 	/// Gains of a mono wave at an angle (command 11; negative = left): constant power between the two speakers it lies
-	/// between, going round the back outside +-30 degrees (0x140af623c). Straight ahead is -3 dB on each.
+	/// between, going round the back outside +-30 degrees. Straight ahead is -3 dB on each.
 	/// </summary>
 	public static (float Left, float Right) Mono( float degrees )
 	{

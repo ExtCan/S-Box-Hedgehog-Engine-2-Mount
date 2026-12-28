@@ -76,12 +76,38 @@ public sealed class EggFlapper : HedgehogEnemy
 		{
 			nextStrike = 1;
 			Say( "enm_eggflapper_thunder" );
-			Burst( "ef_en_eggflappertnd_thunderbolt01", Middle, WorldRotation );
+			Lightning();
 		}
 		var ground = Scene.Trace.Ray( Middle, Middle + Vector3.Down * 20 * M ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris", "ragdoll" ).Run().EndPosition;
 		for ( var at = Middle; at.z > ground.z; at += Vector3.Down * M ) HitAround( at, 0.5f * M, "eggflapper_thunder" );
 		yield return Stay( 0.2f );
 		if ( !Target.IsValid() ) Show( "IDLE" );
+	}
+
+	/// <summary>Seconds a bolt is left on. Its effect has no end of its own.</summary>
+	const float BoltTime = 0.6f;
+	HedgehogEffect bolt;
+	TimeUntil boltOver;
+
+	[Rpc.Broadcast]
+	void Lightning()
+	{
+		if ( Application.IsHeadless || Mount is null ) return;
+		if ( bolt.IsValid() ) bolt.GameObject.Destroy();
+		bolt = He2Effects.Play( Mount, Home, "ef_en_eggflappertnd_thunderbolt01", new Transform( Middle, WorldRotation ) );
+		boltOver = BoltTime;
+	}
+
+	protected override void OnUpdate()
+	{
+		base.OnUpdate();
+		if ( bolt.IsValid() && boltOver ) bolt.GameObject.Destroy();
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( bolt.IsValid() ) bolt.GameObject.Destroy();
+		base.OnDestroy();
 	}
 
 	protected override void Think()

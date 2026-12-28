@@ -10,7 +10,7 @@ using System.Text;
 /// <summary>
 /// Bounds-checked little-endian reads of a BINA v2 payload for the level readers. Offsets are relative to the data
 /// start (file 0x40 in every SxSG file); pointer fields are 64-bit offsets from the same origin, 0 meaning null. Every
-/// pointer field read can be recorded in a caller-supplied collection, which the harness compares with the file's
+/// pointer field read can be recorded in a caller-supplied collection, to be compared with the file's
 /// offset (relocation) table to prove that a layout reads exactly the pointers the file declares.
 /// </summary>
 internal sealed class LevelBinaReader

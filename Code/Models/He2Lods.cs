@@ -5,7 +5,7 @@ namespace HedgehogEngine2;
 
 /// <summary>
 /// When a model changes to a coarser level of detail. Each level names the last of a row of distances it is used at (1, 2, 3...,
-/// 31 for "always"); how far those are is only in the game's executable. The meshes give them away: over the 1,247 models with
+/// 31 for "always"); how far those are is not in its data files. The meshes give them away: over the 1,247 models with
 /// levels, the median side of the triangles that take over after distance n is 0.19 m * n^1.45, and triangles that size stop
 /// being told apart at a few pixels. So distance n is where such a side is <see cref="Pixels"/> long on screen.
 /// </summary>

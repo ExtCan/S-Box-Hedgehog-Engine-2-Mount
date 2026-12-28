@@ -8,11 +8,11 @@ public sealed partial class ShadowMotion
 {
 	/// <summary>How far from his feet a rail still catches him. Estimated.</summary>
 	const float RailReach = 0.8f;
-	/// <summary>How fast he is pulled onto the middle of a rail (exe).</summary>
+	/// <summary>How fast he is pulled onto the middle of a rail (from the game's program).</summary>
 	const float RailPull = 10;
 	/// <summary>A rail he just left leaves him alone for this long. Estimated.</summary>
 	const float RailRestTime = 0.3f;
-	/// <summary>The pull while hopping between rails (exe), and how long a hop takes (estimated).</summary>
+	/// <summary>The pull while hopping between rails (from the game's program), and how long a hop takes (estimated).</summary>
 	const float HopGravity = 120, HopTime = 0.25f;
 	/// <summary>How far to the side another rail may be. Estimated.</summary>
 	const float HopNear = 1.5f, HopFar = 8;
@@ -185,6 +185,8 @@ public sealed partial class ShadowMotion
 		// Once around is enough on a path without an end, and one that doesn't move him has nothing to wait for.
 		rideLeft -= railSpeed * dt;
 		bool on = railSpeed >= 0.01f && Glide( dt, railSpeed );
+		// Some jump boards throw him onto a rail, across the end of their curve.
+		if ( on && CatchRail() ) return;
 		if ( on && (!rail.Closed || rideLeft > 0) ) return;
 		if ( rail is not null ) LeavePath();
 		Enter( MoveState.Fall, "FALL" );

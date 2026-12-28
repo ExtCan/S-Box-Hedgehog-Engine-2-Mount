@@ -19,7 +19,7 @@ public sealed partial class PlayableCharacter
 	readonly List<HedgehogEffect> trail = new();
 	string trailing;
 
-	internal PacArchive Home => Host?.Library.Get( Character[..Character.LastIndexOf( '/' )] );
+	internal PacArchive Home => Character.LastIndexOf( '/' ) is var cut and > 0 ? Host?.Library.Get( Character[..cut] ) : null;
 
 	void Listen( HedgehogAnimator from ) => from.Happened += e => Marked( from, e );
 
@@ -62,7 +62,7 @@ public sealed partial class PlayableCharacter
 	static string OnGround( string name, string plain, string other, Func<string, bool> exists ) =>
 		other is not null && name is not null && name.EndsWith( plain, StringComparison.Ordinal ) && name[..^plain.Length] + other is var fitting && exists( fitting ) ? fitting : name;
 
-	/// <summary>The game's table of endings by material (exe 0x141245C30).</summary>
+	/// <summary>The game's table of endings by material.</summary>
 	static (string Effect, string Sound) Steps( CollisionMaterial ground ) => ground.ToString().ToUpperInvariant().Replace( "_", "" ) switch
 	{
 		"STONE" or "FLOWER0" => ("_st01", "_conc"),

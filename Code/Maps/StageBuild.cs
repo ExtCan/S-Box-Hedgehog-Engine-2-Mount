@@ -1,3 +1,4 @@
+using System;
 using HedgehogEngine2.Formats;
 using HedgehogEngine2.Formats.Level;
 
@@ -40,7 +41,7 @@ sealed class StageBuild
 	/// <summary>Parent of everything in the scene.</summary>
 	public GameObject Root { get; set; }
 
-	readonly Dictionary<string, PacEntry> files = new( System.StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, PacEntry> files;
 
 	/// <summary>The stage with the archives the game would load for it.</summary>
 	public static StageBuild Open( He2Mount host, StageRow row, MasterLevel levels ) => new( host, row, StageComposition.Compose( row,
@@ -54,9 +55,34 @@ sealed class StageBuild
 		Row = row;
 		Archives = archives;
 		Loaded = archives.All.Select( host.Library.Get ).Where( a => a is not null ).ToList();
+		(files, models, textures) = (new( StringComparer.OrdinalIgnoreCase ), new(), new());
 		foreach ( var archive in Loaded )
 			foreach ( var entry in archive.Entries )
 				files.TryAdd( $"{entry.Name}.{entry.Ext}", entry );
+	}
+
+	StageBuild( StageBuild of, StageRow row )
+	{
+		(Host, Row, Archives, Loaded) = (of.Host, row, of.Archives, of.Loaded);
+		(files, models, textures) = (of.files, of.models, of.textures);
+	}
+
+	/// <summary>
+	/// The same stage under another row of the stage table: the same files and loaded models, but the row's name. Challenge
+	/// and hard runs play on another stage's ground and have no light, sky or settings of their own; those files carry the
+	/// other stage's name.
+	/// </summary>
+	public StageBuild As( StageRow row ) => new( this, row );
+
+	/// <summary>Reads one file of the stage. A damaged or unexpected one costs only itself: it is logged and left out.</summary>
+	public T Read<T>( PacEntry entry, Func<byte[], T> read ) where T : class
+	{
+		try { return read( entry.Read() ); }
+		catch ( Exception e )
+		{
+			Log.Warning( $"{Row.Name}: {entry.Name}.{entry.Ext} can't be read and is left out: {e.Message}" );
+			return null;
+		}
 	}
 
 	/// <summary>A file of the stage by name; the first loaded archive that has it wins, as in the game.</summary>
@@ -78,8 +104,8 @@ sealed class StageBuild
 	public List<PacEntry> OfExtension( string extension ) =>
 		Loaded.SelectMany( a => a.OfExtension( extension ) ).Where( e => Find( e.Name, extension ) == e ).ToList();
 
-	readonly Dictionary<string, Model> models = new();
-	readonly Dictionary<string, Texture> textures = new();
+	readonly Dictionary<string, Model> models;
+	readonly Dictionary<string, Texture> textures;
 
 	/// <summary>A model loaded for this map by mount path, or null.</summary>
 	public Model LoadedModel( string path ) => path is not null && models.TryGetValue( path, out var model ) ? model : null;
@@ -101,6 +127,11 @@ sealed class StageBuild
 			if ( loaded[i] is Texture { IsValid: true } texture ) textures[wanted[i]] = texture;
 		}
 
-		async Task<object> Load( string path ) => Host.GetByPath( path ) is { } loader ? await loader.GetOrCreate() : null;
+		// The engine hands a loader's exception to whoever asks while it is still loading; one bad file must not stop the rest.
+		async Task<object> Load( string path )
+		{
+			try { return Host.GetByPath( path ) is { } loader ? await loader.GetOrCreate() : null; }
+			catch ( Exception e ) when ( e is not OperationCanceledException ) { return null; }
+		}
 	}
 }

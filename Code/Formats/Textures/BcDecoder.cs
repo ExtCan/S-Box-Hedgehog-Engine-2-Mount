@@ -5,8 +5,8 @@ using System;
 using System.Buffers.Binary;
 
 /// <summary>
-/// CPU decoders for BC1, BC2, BC3, BC4, BC5 and BC7 to RGBA8 (4 bytes per pixel, R G B A), for previews, thumbnails and
-/// the harness's PNG export. The GPU decodes these formats itself when they are uploaded, so the mount never needs
+/// CPU decoders for BC1, BC2, BC3, BC4, BC5 and BC7 to RGBA8 (4 bytes per pixel, R G B A), for previews and thumbnails.
+/// The GPU decodes these formats itself when they are uploaded, so the mount never needs
 /// these for rendering. Results are pixel-exact with Pillow 12's BCn decoder (verified on SxSG textures and random
 /// blocks), including its integer rounding:
 /// <list type="bullet">
@@ -31,7 +31,7 @@ public static class BcDecoder
 	/// <summary>
 	/// Decodes a <paramref name="width"/> x <paramref name="height"/> image of <paramref name="format"/> blocks (row-major,
 	/// one DDS subresource or volume depth slice) into <paramref name="rgba"/> (width * height * 4 bytes).
-	/// <paramref name="reconstructNormalZ"/>: BC5 only, put sqrt(1 - x^2 - y^2) in blue (as tools/ntsp.py previews do).
+	/// <paramref name="reconstructNormalZ"/>: BC5 only, put sqrt(1 - x^2 - y^2) in blue, the usual look of a normal map.
 	/// </summary>
 	public static void DecodeRgba8( DdsFormat format, ReadOnlySpan<byte> blocks, int width, int height, Span<byte> rgba,
 		bool reconstructNormalZ = false )

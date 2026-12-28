@@ -38,15 +38,27 @@ public sealed class StageTable
 	public static StageTable Read( IEnumerable<KeyValuePair<string, byte[]>> scripts )
 	{
 		var rows = new List<StageRow>();
+		var errors = new List<string>();
+		int read = 0;
 		foreach ( var script in scripts )
 		{
-			var stages = LuaTableParser.Global( LuaTableParser.Parse( script.Value ), "stages" );
-			if ( stages.Kind != LuaValueKind.Table ) throw new InvalidDataException( $"{script.Key}: no 'stages' table" );
-			foreach ( var item in stages.Table.Items )
-				if ( item.Kind == LuaValueKind.Table ) rows.Add( new StageRow( item.Table, script.Key ) );
+			try
+			{
+				var stages = LuaTableParser.Global( LuaTableParser.Parse( script.Value ), "stages" );
+				if ( stages.Kind != LuaValueKind.Table ) throw new InvalidDataException( "no 'stages' table" );
+				foreach ( var item in stages.Table.Items )
+					if ( item.Kind == LuaValueKind.Table ) rows.Add( new StageRow( item.Table, script.Key ) );
+				read++;
+			}
+			// One broken script costs its own rows, not the others'
+			catch ( Exception e ) { errors.Add( $"{script.Key}: {e.Message}" ); }
 		}
-		return new StageTable( rows.OrderBy( r => r.StageNo ?? 999 ).ToList() );
+		if ( read == 0 && errors.Count > 0 ) throw new InvalidDataException( string.Join( "; ", errors ) );
+		return new StageTable( rows.OrderBy( r => r.StageNo ?? 999 ).ToList() ) { Errors = errors };
 	}
+
+	/// <summary>Scripts that couldn't be read ("file: message"); their rows are missing.</summary>
+	public IReadOnlyList<string> Errors { get; private init; }
 
 	/// <summary>
 	/// Reads every <c>stagedata*.lua</c> of <see cref="ArchiveKey"/> in archive order, or returns null if the archive
@@ -59,13 +71,19 @@ public sealed class StageTable
 		var scripts = new List<KeyValuePair<string, byte[]>>();
 		foreach ( var entry in archive.Entries )
 			if ( string.Equals( entry.Ext, "lua", StringComparison.OrdinalIgnoreCase ) && entry.Name.StartsWith( "stagedata", StringComparison.OrdinalIgnoreCase ) )
-				scripts.Add( new KeyValuePair<string, byte[]>( entry.FileName, entry.Read() ) );
+			{
+				// A script whose bytes can't be had is as broken as one that can't be parsed
+				byte[] bytes;
+				try { bytes = entry.Read(); }
+				catch ( Exception ) { bytes = Array.Empty<byte>(); }
+				scripts.Add( new KeyValuePair<string, byte[]>( entry.FileName, bytes ) );
+			}
 		return Read( scripts );
 	}
 }
 
 /// <summary>
-/// One row of the stage table. Field meanings from the script's own header (translated in notes/level.md 1.1). The
+/// One row of the stage table. Field meanings from the script's own header. The
 /// three resource codes default as the game does: stage → name, path → stage → name, gedit → name.
 /// </summary>
 public sealed class StageRow

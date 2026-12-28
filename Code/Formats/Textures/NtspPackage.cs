@@ -32,7 +32,7 @@ public sealed class NtspEntry
 }
 
 /// <summary>
-/// NTSP v1 texture streaming package, <c>texture_streaming/&lt;package&gt;.ntsp</c> (notes/ntsp.md section 2). All
+/// NTSP v1 texture streaming package, <c>texture_streaming/&lt;package&gt;.ntsp</c>. All
 /// values little-endian; the magic is u32 0x4E545350, so the file starts with the bytes "PSTN":
 /// <code>
 /// 0x00 u32 magic, u32 version (1), u32 entryCount, u32 blockCount, u64 dataStart
@@ -261,7 +261,7 @@ public sealed class NtspPackage
 	}
 
 	/// <summary>
-	/// The format invariants of notes/ntsp.md section 2 that the reader does not rely on: hashes equal the Java hash of
+	/// The format's invariants that the reader does not rely on: hashes equal the Java hash of
 	/// the names; the table is strictly ascending; entries' blocks follow each other and cover every block once; blocks
 	/// are packed from dataStart to the end of the file. Empty when they all hold.
 	/// </summary>

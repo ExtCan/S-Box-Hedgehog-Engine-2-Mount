@@ -443,7 +443,8 @@ public static class LuaTableParser
 				while ( pos < s.Length && IsHex( s[pos] ) ) pos++;
 				if ( pos == digits ) throw Error( "bad hexadecimal number" );
 				var hex = Encoding.ASCII.GetString( s, digits, pos - digits );
-				return new Token( TokenKind.Number, number: ulong.Parse( hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture ) );
+				if ( !ulong.TryParse( hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong value ) ) throw Error( "hexadecimal number too long" );
+				return new Token( TokenKind.Number, number: value );
 			}
 			while ( pos < s.Length && (IsDigit( s[pos] ) || s[pos] == '.') ) pos++;
 			if ( pos < s.Length && (s[pos] == 'e' || s[pos] == 'E') )

@@ -30,6 +30,8 @@ sealed class NpcMover( Component owner, float radius, float height )
 	public bool AtEdge { get; private set; }
 
 	float fall;
+	float? steady;
+	TimeSince stuck;
 	TimeUntil look;
 	List<Vector3> way;
 	Vector3 wayTo;
@@ -84,7 +86,7 @@ sealed class NpcMover( Component owner, float radius, float height )
 		Velocity = wish.IsNearZeroLength ? 0 : Slide( owner.WorldPosition, wish, dt );
 
 		at = owner.WorldPosition;
-		fall = OnGround ? 0 : MathF.Min( FallSpeed, fall + StageRules.Current.Gravity * dt );
+		fall = OnGround ? 0 : MathF.Min( steady ?? FallSpeed, fall + StageRules.Current.Gravity * dt );
 		var down = Trace( at, at + Vector3.Down * (OnGround ? Step * 2 + 1 : fall * dt + 0.5f) ).Run();
 		bool lands = down.Hit && !down.StartedSolid && down.Normal.z > 0.6f;
 		if ( down.StartedSolid )
@@ -96,14 +98,31 @@ sealed class NpcMover( Component owner, float radius, float height )
 			lands = true;
 		}
 		else if ( lands ) owner.WorldPosition = down.EndPosition + Vector3.Up * 0.1f; // clear of the ground, or the next step starts inside it
-		else if ( !OnGround ) owner.WorldPosition = down.EndPosition;
+		else if ( !OnGround )
+		{
+			owner.WorldPosition = down.EndPosition;
+			if ( down.Hit )
+			{
+				// Too steep to stand on: down along it.
+				var from = down.EndPosition + down.Normal * 0.2f;
+				var along = Trace( from, from + Vector3.VectorPlaneProject( Vector3.Down * fall * dt, down.Normal ) ).Run();
+				if ( !along.StartedSolid ) owner.WorldPosition = along.EndPosition;
+			}
+			// Caught between two steep sides it gets no further: after a moment that is as good as standing.
+			if ( at.z - owner.WorldPosition.z < 0.3f ) lands = stuck > 0.5f;
+			else stuck = 0;
+		}
 		else owner.WorldPosition = at + Vector3.Down * Step;
 		OnGround = lands;
-		if ( !OnGround ) Velocity = Velocity.WithZ( -fall );
+		if ( OnGround ) (steady, stuck) = (null, 0);
+		else Velocity = Velocity.WithZ( -fall );
 	}
 
-	/// <summary>Falls straight down at a given speed, for those who drop into the scene.</summary>
-	public void Drop( float speed ) { (fall, FallSpeed, OnGround) = (speed, speed, false); }
+	/// <summary>
+	/// Falls from now on, starting at a given speed. With <paramref name="even"/> it gets no faster until it lands, as those
+	/// who drop into the scene do.
+	/// </summary>
+	public void Drop( float speed, bool even = false ) { (fall, steady, OnGround, stuck) = (speed, even ? speed : null, false, 0); }
 
 	Vector3 Slide( Vector3 from, Vector3 velocity, float dt )
 	{

@@ -59,6 +59,7 @@ public sealed class Rhinoliner : HedgehogEnemy
 				}
 				Hidden = true;
 				yield return Wait( 1 );
+				if ( Marker.IsValid() ) Marker.Gone();
 				GameObject.Destroy();
 				yield break;
 			}
@@ -147,7 +148,7 @@ public sealed class Rhinoliner : HedgehogEnemy
 			speed = MathF.Min( P.Number( "initializedMaxSpeed", 30 ), speed + P.Number( "initializedAccleration", 10 ) * Time.Delta );
 			Mover.Move( WorldRotation.Forward * speed * M );
 			HitAround( Middle, Size.x + 0.4f * M, "zako_enemy_attack", hurt );
-			if ( Mover.AtEdge || Mover.Blocked.IsValid() && !hurt.Contains( Mover.Blocked.Root ) ) break;
+			if ( Mover.AtEdge || Mover.Blocked.IsValid() && !hurt.Contains( EnemyHits.Victim( Mover.Blocked ) ) ) break;
 			if ( Target.IsValid() && Vector3.Dot( TargetAt - WorldPosition, WorldRotation.Forward ) < -4 * M ) break;
 			yield return null;
 		}

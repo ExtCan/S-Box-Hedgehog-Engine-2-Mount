@@ -58,6 +58,9 @@ public interface IStageActor
 	/// <summary>The person who plays it pressed jump or attack just now. Things and other people's players never do.</summary>
 	bool WantsJump => GameObject.GetComponent<PlayerController>() is { IsProxy: false } && Input.Pressed( "Jump" );
 	bool WantsAttack => GameObject.GetComponent<PlayerController>() is { IsProxy: false } && Input.Pressed( "attack1" );
+
+	/// <summary>Whether rings and other pickups go to them: to players and characters of the game, not to loose props.</summary>
+	bool Collects => this is not StageActor || GameObject.GetComponent<PlayerController>().IsValid();
 }
 
 /// <summary>Lets stage objects act on an ordinary player, NPC or prop by moving its Rigidbody.</summary>
@@ -84,9 +87,15 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 	float along, speed;
 	Vector3 railOffset;
 	Transform? home;
+	/// <summary>Whether that place is a checkpoint they went past.</summary>
+	bool passed;
 	float controlAfter;
+	/// <summary>Fell out of the stage; taken back at the next step.</summary>
+	bool fallen;
 
 	public bool Riding => phase == Phase.Ride;
+	/// <summary>On a rail, not on the curve of a jump board.</summary>
+	internal bool Grinding => Riding && path.IsValid() && path.Kind == StagePathKind.Grind;
 	public Vector3 Velocity => body.IsValid() ? body.Velocity : default;
 
 	/// <summary>
@@ -106,6 +115,7 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 		player = GetComponent<PlayerController>();
 		body = player.IsValid() ? player.Body : GetComponent<Rigidbody>();
 		home = WorldTransform;
+		fallen = false;
 	}
 
 	protected override void OnDisabled() => Release();
@@ -204,14 +214,23 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 		return true;
 	}
 
-	public void Checkpoint( Transform place ) => home = place;
+	public void Checkpoint( Transform place ) => (home, passed) = (place, true);
 
 	public void Fall()
 	{
-		// Loose props have no life to lose; they fall on.
-		if ( !player.IsValid() ) return;
+		// Loose props have no life to lose; they fall on. A player is moved at the next fixed update, not now: the call may come
+		// from a trigger, inside the physics step, and the walking player's collision pass after it pushes them out of any wall
+		// between the old place and the new one, which left them hundreds of metres from the checkpoint.
+		fallen = player.IsValid();
+	}
+
+	void Return()
+	{
+		fallen = false;
 		Release();
-		Move( home?.Position ?? WorldPosition );
+		// Without a checkpoint it is the stage's start: where they were first met may be in the very pit they fell into.
+		var start = passed ? null : Scene.GetAllComponents<StageObject>().Where( o => o.Class == "StartPosition" ).OrderBy( o => o.WorldPosition.DistanceSquared( WorldPosition ) ).FirstOrDefault();
+		Move( start.IsValid() ? start.WorldPosition : home?.Position ?? WorldPosition );
 		body.Velocity = 0;
 		run = null;
 		Rings = 0;
@@ -268,6 +287,7 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 	protected override void OnFixedUpdate()
 	{
 		if ( IsProxy || !body.IsValid() ) return;
+		if ( fallen ) Return();
 		if ( phase == Phase.Free )
 		{
 			KeepRunning();

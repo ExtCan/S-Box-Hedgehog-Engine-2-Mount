@@ -9,7 +9,7 @@ public sealed partial class ShadowMotion
 {
 	/// <summary>Full boost gauge.</summary>
 	public const float BoostGaugeMax = 100;
-	/// <summary>Rings that fly out at once at most, and the fewest a hit costs (exe).</summary>
+	/// <summary>Rings that fly out at once at most, and the fewest a hit costs (from the game's program).</summary>
 	const int RingsThrown = 20;
 
 	readonly List<MotionTarget> locked = new();
@@ -212,6 +212,15 @@ public sealed partial class ShadowMotion
 		}
 		Pull( AirGravity, dt );
 		MoveInAir( dt );
+	}
+
+	/// <summary>Something else takes him over: a boost, Chaos Control and marked spear targets are dropped without a word.</summary>
+	public void LetGo()
+	{
+		if ( TimeStopped ) (TimeStopped, ChaosGauge) = (false, 0);
+		Boosting = false;
+		locked.Clear();
+		spearHeld = 0;
 	}
 
 	/// <summary>Remembers where to come back to.</summary>

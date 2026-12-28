@@ -63,7 +63,18 @@ sealed class He2MaterialLoader( PacEntry entry, MeshRenderSlot slot ) : Resource
 		return null;
 	}
 
+	/// <summary>A material that can't be read is missing for everyone who asked for it, instead of an exception for some of them.</summary>
 	protected override async Task<object> LoadAsync()
+	{
+		try { return await Make(); }
+		catch ( Exception e ) when ( e is not OperationCanceledException )
+		{
+			Log.Warning( $"{Path}: {e.GetType().Name}: {e.Message}" );
+			return null;
+		}
+	}
+
+	async Task<Material> Make()
 	{
 		var host = Host;
 		var (look, loops) = await GameTask.RunInThreadAsync( () =>

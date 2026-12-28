@@ -199,9 +199,9 @@ public sealed class Boss : HedgehogEnemy
 			foreach ( var other in Scene.FindInPhysics( new Sphere( WorldPosition, act.Shock * M ) ) )
 			{
 				// A wave along the ground: who jumps is safe.
-				var root = other.Root;
-				if ( root == GameObject.Root || hurt.Contains( root ) || !Harms( root ) || root.GetComponent<PlayerController>() is { IsOnGround: false } ) continue;
-				if ( Hit( root, act.Attack, WorldPosition ) ) hurt.Add( root );
+				var who = EnemyHits.Victim( other );
+				if ( who is null || hurt.Contains( who ) || !Harms( who ) || who.GetComponent<PlayerController>() is { IsOnGround: false } ) continue;
+				if ( Hit( who, act.Attack, WorldPosition ) ) hurt.Add( who );
 			}
 		}
 		int sent = 0;

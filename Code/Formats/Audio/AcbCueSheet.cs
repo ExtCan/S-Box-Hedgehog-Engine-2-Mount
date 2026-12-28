@@ -43,7 +43,7 @@ public sealed class AcbCueSheet
 	/// <summary>Header.CuePriorityType (0 on the gameplay voice sheets, 255 otherwise).</summary>
 	public int CuePriorityType { get; }
 
-	/// <summary>Header.NumCueLimit: 1 on the gameplay voice sheets = one cue of the sheet at a time [U]; 0 = no limit.</summary>
+	/// <summary>Header.NumCueLimit: 1 on the gameplay voice sheets = one cue of the sheet at a time (unverified); 0 = no limit.</summary>
 	public int NumCueLimit { get; }
 
 	/// <summary>Voice language from a <c>vo_*_&lt;xx&gt;</c> file name (<c>en</c>, <c>ja</c>...), else null.</summary>

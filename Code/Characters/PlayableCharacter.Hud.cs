@@ -12,15 +12,18 @@ public sealed partial class PlayableCharacter
 	const float HintTime = 14;
 
 	RealTimeSince appeared;
+	Vector2 screen;
 
 	void DrawHud()
 	{
 		if ( IsProxy || motion is null || Application.IsHeadless || !Scene.Camera.IsValid() || !Controller.UseCameraControls ) return;
 		using var hud = Scene.Camera.BeginHud();
-		float s = Screen.Height / 1080f;
+		// The picture being drawn into, which is not always the size of the window.
+		screen = hud.Bounds.Size;
+		float s = screen.y / 1080f;
 		Marks( hud, s );
 
-		var box = new Rect( Screen.Width / 2 - 230 * s, Screen.Height - 104 * s, 460 * s, 64 * s );
+		var box = new Rect( screen.x / 2 - 230 * s, screen.y - 104 * s, 460 * s, 64 * s );
 		Box( hud, box, Back, 14 * s );
 		// Without rings the next hit is the last: the number blinks.
 		var number = Rings == 0 && RealTime.Now % 0.8f < 0.4f ? new Color( 1, 0.3f, 0.25f ) : Color.White;
@@ -80,16 +83,16 @@ public sealed partial class PlayableCharacter
 		at = default;
 		if ( local.x < 1 ) return false;
 		float half = MathF.Tan( view.FieldOfView.DegreeToRadian() / 2 );
-		float perPixel = half * 2 / (Scene.Camera.FovAxis == CameraComponent.Axis.Vertical ? Screen.Height : Screen.Width);
-		at = new Vector2( Screen.Width / 2 - local.y / local.x / perPixel, Screen.Height / 2 - local.z / local.x / perPixel );
-		return at.x > 0 && at.y > 0 && at.x < Screen.Width && at.y < Screen.Height;
+		float perPixel = half * 2 / (Scene.Camera.FovAxis == CameraComponent.Axis.Vertical ? screen.y : screen.x);
+		at = screen / 2 - new Vector2( local.y, local.z ) / local.x / perPixel;
+		return at.x > 0 && at.y > 0 && at.x < screen.x && at.y < screen.y;
 	}
 
 	void Keys( Painter hud, float s, float alpha )
 	{
 		bool pad = Input.UsingController;
 		var lines = Controls.Select( c => (c.Title, pad ? c.Gamepad : c.Keyboard) ).Append( ("Be yourself again", pad ? LeaveActionGamepad : LeaveAction) ).ToList();
-		float row = 34 * s, left = 28 * s, top = Screen.Height / 2 - lines.Count * row / 2;
+		float row = 34 * s, left = 28 * s, top = screen.y / 2 - lines.Count * row / 2;
 		Box( hud, new Rect( left, top - 12 * s, 290 * s, lines.Count * row + 24 * s ), Back.WithAlpha( Back.a * alpha ), 14 * s );
 		foreach ( var (title, action) in lines )
 		{

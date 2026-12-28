@@ -26,6 +26,7 @@ public sealed class EggGunner : HedgehogEnemy
 		}
 		while ( true )
 		{
+			Hum = Mover.Flies ? "enm_egggunner_fly" : "";
 			if ( !Target.IsValid() )
 			{
 				yield return Wander( P.Text( "moveParam.moveType" ), He2Space.Position( P.Vector( "moveParam.twoPointOffset" ) ), P.Text( "moveParam.pathName" ), P.Number( "moveParam.speed" ), Turning, $"idle_{Where}_loop", $"move_{Where}_loop" );

@@ -32,7 +32,7 @@ public static class Bc6h
 	static readonly byte[] Weights3 = { 0, 9, 18, 27, 37, 46, 55, 64 };
 	static readonly byte[] Weights4 = { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 };
 
-	// Header bit layouts after the mode bits, in stream order, per mode index (verbatim from bc6h.py's MODES).
+	// Header bit layouts after the mode bits, in stream order, per mode index as the BC6H specification lists them.
 	// "gy[4]" = bit 4 of endpoint y's green; "rw[9:0]" = bits 9..0 read low bit first; "d" = partition. A reversed
 	// range ("rw[10:15]") is stored bit 15 first, then 14 .. 10.
 	static readonly string[] LayoutSpecs =

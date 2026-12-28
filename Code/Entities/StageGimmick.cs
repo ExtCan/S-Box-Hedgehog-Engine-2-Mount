@@ -62,7 +62,8 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 
 	void ITriggerListener.OnTriggerEnter( Collider self, Collider other )
 	{
-		if ( IsProxy || StageActor.Of( other.GameObject ) is not { } actor ) return;
+		// A trigger that was just switched off still hears of the visitor's other colliders.
+		if ( IsProxy || !self.Active || StageActor.Of( other.GameObject ) is not { } actor ) return;
 		Ready();
 		int count = inside.GetValueOrDefault( actor );
 		inside[actor] = count + 1;
@@ -127,6 +128,10 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	{
 		foreach ( var part in GetComponentsInChildren<Component>( true ).ToArray() )
 			if ( part is ModelRenderer or Collider or ShapedModel or Light or HedgehogEffect or CueEmitter ) part.Enabled = visible;
+		if ( visible ) return;
+		// A trigger that is switched off sends no word that its visitors left. Kept, they would count as still inside when it
+		// comes back, and it would ignore them: an item box that returns couldn't be burst again.
+		foreach ( var gimmick in GetComponentsInChildren<StageGimmick>( true ).ToArray() ) gimmick.inside.Clear();
 	}
 
 	/// <summary>Plays a sound of the game where the object is.</summary>

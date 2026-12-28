@@ -2,7 +2,7 @@ namespace HedgehogEngine2.Formats;
 
 // Usings go after the namespace line in Formats files: s&box declares Vector2/3/4, Plane, Color... in the global
 // namespace, and global-namespace types win over usings placed above the namespace. Placed here, System.Numerics wins
-// in both s&box and the harness.
+// in s&box as it does outside it.
 using System;
 using System.Numerics;
 using System.Text;

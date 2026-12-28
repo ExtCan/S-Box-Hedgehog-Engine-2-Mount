@@ -54,6 +54,8 @@ public sealed class OldBody
 		p.RotateWithGround = p.EnableFootstepSounds = false;
 		// The camera turns with the character, and the eyes with the camera.
 		p.UseLookControls = false;
+		// Objects of a stage deal with the first who answers: that has to be the character.
+		if ( p.GetComponent<StageActor>() is { } plain ) plain.Enabled = false;
 	}
 
 	public void Restore( PlayerController p )
@@ -69,5 +71,6 @@ public sealed class OldBody
 		p.EnableFootstepSounds = EnableFootstepSounds;
 		p.UseCameraControls = UseCameraControls;
 		p.UseLookControls = UseLookControls;
+		if ( p.GetComponent<StageActor>( true ) is { } plain ) plain.Enabled = true;
 	}
 }

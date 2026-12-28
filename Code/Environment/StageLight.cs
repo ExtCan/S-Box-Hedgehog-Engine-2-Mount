@@ -25,39 +25,39 @@ sealed class StageLight
 	/// <summary>The stage's settings file, or null.</summary>
 	public RflObject Settings { get; }
 
-	/// <summary>Reads everything; any thread.</summary>
+	/// <summary>Reads everything; any thread. A damaged file costs only itself.</summary>
 	public StageLight( StageBuild stage )
 	{
 		this.stage = stage;
 		var name = stage.Row.Name;
 
 		clouds = stage.OfExtension( "pcrt" );
-		lamps = clouds.Select( c => PointCloud.Read( c.Read() ).Instances ).ToList();
+		lamps = clouds.Select( c => stage.Read( c, d => PointCloud.Read( d ).Instances ) ?? [] ).ToList();
 		foreach ( var resource in lamps.SelectMany( l => l ).Select( l => l.ResourceName ).Distinct() )
-			if ( stage.Find( resource, "light" ) is { } entry ) lights[resource] = MirageLight.Read( entry.Read() );
+			if ( stage.Find( resource, "light" ) is { } entry && stage.Read( entry, d => MirageLight.Read( d ) ) is { } lamp ) lights[resource] = lamp;
 
 		foreach ( var entry in stage.OfExtension( "light" ) )
 		{
 			// sunlight02_w01a11 is the sun areas call number 2.
 			if ( !entry.Name.StartsWith( "sunlight", StringComparison.OrdinalIgnoreCase ) || !entry.Name.EndsWith( $"_{name}", StringComparison.OrdinalIgnoreCase ) ) continue;
-			var sun = MirageLight.Read( entry.Read() );
-			if ( sun.Type != MirageLightType.Sun ) continue;
+			var sun = stage.Read( entry, d => MirageLight.Read( d ) );
+			if ( sun is not { Type: MirageLightType.Sun } ) continue;
 			int.TryParse( entry.Name.AsSpan( 8, entry.Name.Length - 9 - name.Length ), out var index );
 			suns.Add( new() { Index = index, Direction = He2Space.Direction( sun.Direction ), Color = new Vector3( sun.Color.X, sun.Color.Y, sun.Color.Z ) / MathF.PI } );
 		}
 		suns.Sort( ( a, b ) => a.Index.CompareTo( b.Index ) );
 
-		if ( stage.Find( name, "rfl" ) is { } settings )
+		if ( stage.Find( name, "rfl" ) is { } settings && stage.Read( settings, _ => RflFile.Read( settings, SxsgTemplates.Get() ) ) is { } file )
 		{
-			Settings = RflFile.Read( settings, SxsgTemplates.Get() ).Root;
+			Settings = file.Root;
 			// The game's list has 16 entries; the areas of the shipped stages only use the first eight.
 			foreach ( var item in Settings.GetArray( "items" ).OfType<RflObject>() ) looks.Add( StageLook.Read( item ) );
 		}
-		foreach ( var entry in stage.OfExtension( "fxcol" ) ) areas.AddRange( EnvironmentVolumeFile.Read( entry.Read() ).Shapes );
+		foreach ( var entry in stage.OfExtension( "fxcol" ) ) areas.AddRange( stage.Read( entry, d => EnvironmentVolumeFile.Read( d ).Shapes ) ?? [] );
 		foreach ( var entry in stage.OfExtension( "lf" ) )
-			field.AddRange( LightField.Read( entry.Read() ).Nodes.Where( n => stage.Find( n.Name, "dds" ) is not null ) );
+			field.AddRange( (stage.Read( entry, d => LightField.Read( d ).Nodes ) ?? []).Where( n => stage.Find( n.Name, "dds" ) is not null ) );
 		foreach ( var entry in stage.OfExtension( "probe" ) )
-			probes.AddRange( ReflectionProbeFile.Read( entry.Read() ).Probes.Where( p => stage.Find( p.TextureName, "dds" ) is not null ) );
+			probes.AddRange( (stage.Read( entry, d => ReflectionProbeFile.Read( d ).Probes ) ?? []).Where( p => stage.Find( p.TextureName, "dds" ) is not null ) );
 
 		haze = Raw( $"defaultibl_{name}" );
 		if ( stage.Find( $"skycube_{name}", "dds" ) is not null && (haze is null || looks.Any( l => l.ShowSky )) ) sky = Made( $"sky_skycube_{name}" );
@@ -67,8 +67,9 @@ sealed class StageLight
 		foreach ( var path in new[] { sky, haze, table0, table1 } ) if ( path is not null ) Textures.Add( path );
 		Textures.Add( Made( "sky_ambient" ) );
 		Textures.Add( Made( $"open_{FarProbes}x{FarProbes}x{FarProbes}" ) );
+		Textures.Add( Made( $"still_{FarProbes}x{FarProbes}x{FarProbes}" ) );
 		if ( SkyCubeName( stage ) is { } cube ) Textures.Add( Made( $"cube_{cube}" ) );
-		foreach ( var node in field ) Textures.AddRange( [Made( $"field_{node.Name}" ), Made( OpenName( node ) )] );
+		foreach ( var node in field ) Textures.AddRange( [Made( $"field_{node.Name}" ), Made( OpenName( node ) ), Made( StillName( node ) )] );
 		foreach ( var probe in probes ) Textures.Add( Made( $"cube_{probe.TextureName}" ) );
 	}
 
@@ -181,8 +182,14 @@ sealed class StageLight
 
 	const int FarProbes = 4;
 
-	static int Padded( int count ) => Math.Max( count + 2, 4 );
+	/// <summary>
+	/// Probes along a side of a field as the engine gets it: one more on either end than the game has, at least the 4 the
+	/// engine insists on, and no more than the 128 it takes.
+	/// </summary>
+	internal static int Padded( int count ) => Math.Clamp( count + 2, 4, 128 );
+
 	static string OpenName( LightFieldNode n ) => $"open_{Padded( n.ProbeCounts[2] )}x{Padded( n.ProbeCounts[0] )}x{Padded( n.ProbeCounts[1] )}";
+	static string StillName( LightFieldNode n ) => $"still_{Padded( n.ProbeCounts[2] )}x{Padded( n.ProbeCounts[0] )}x{Padded( n.ProbeCounts[1] )}";
 
 	/// <summary>
 	/// The game's baked ambient light, as the engine's own kind of light field. The engine tries the volume with the smallest
@@ -198,21 +205,25 @@ sealed class StageLight
 			var counts = new Vector3( node.ProbeCounts[2], node.ProbeCounts[0], node.ProbeCounts[1] );
 			var probes = new Vector3( Padded( node.ProbeCounts[2] ), Padded( node.ProbeCounts[0] ), Padded( node.ProbeCounts[1] ) );
 			var cell = He2Space.ScaleFactors( node.Scale ) * He2Space.Scale / counts;
+			// A side too long for two more probes is spread evenly from the first to the last of the game's.
+			for ( int a = 0; a < 3; a++ )
+				if ( counts[a] + 2 > probes[a] ) cell[a] *= (counts[a] - 1) / (probes[a] - 1);
 			var place = new Transform( He2Space.Position( node.Position ), He2Space.FromEuler( node.Rotation, EulerOrder.XYZ ) );
 			float target = 1000 * MathF.Pow( 1.1f, rank++ );
 			int density = Math.Max( 1, (int)MathF.Round( 1024 * MathF.Pow( (probes.x - 1) * (probes.y - 1) * (probes.z - 1) / target, 1 / 3f ) ) );
-			Add( node.Name, place, probes, cell, density, $"field_{node.Name}", OpenName( node ) );
+			Add( node.Name, place, probes, cell, density, $"field_{node.Name}", OpenName( node ), StillName( node ) );
 		}
 		// Everywhere else the game takes the light of the sky.
 		var far = new Vector3( FarProbes );
-		Add( "Sky", Transform.Zero, far, new Vector3( 300000 * He2Space.Scale / FarProbes ), 1, "sky_ambient", $"open_{FarProbes}x{FarProbes}x{FarProbes}" );
+		Add( "Sky", Transform.Zero, far, new Vector3( 300000 * He2Space.Scale / FarProbes ), 1, "sky_ambient", $"open_{FarProbes}x{FarProbes}x{FarProbes}", $"still_{FarProbes}x{FarProbes}x{FarProbes}" );
 		return result.ToArray();
 
-		void Add( string name, Transform place, Vector3 probes, Vector3 cell, int density, string light, string open )
+		void Add( string name, Transform place, Vector3 probes, Vector3 cell, int density, string light, string open, string still )
 		{
 			var irradiance = stage.LoadedTexture( Made( light ) );
 			var distance = stage.LoadedTexture( Made( open ) );
-			if ( irradiance is null || distance is null ) return;
+			var offsets = stage.LoadedTexture( Made( still ) );
+			if ( irradiance is null || distance is null || offsets is null ) return;
 			// A little less than whole cells: the engine rounds the number of probes up.
 			var size = (probes - 1.01f) * (1024f / density);
 			var go = new GameObject( section, true, name ) { WorldTransform = place.WithScale( (probes - 1) * cell / size ) };
@@ -223,6 +234,8 @@ sealed class StageLight
 			volume.ViewBias = 0;
 			volume.IrradianceTexture = irradiance;
 			volume.DistanceTexture = distance;
+			// The engine leaves out a volume that doesn't say where its probes have moved to, even if none has.
+			volume.RelocationTexture = offsets;
 			volume.BakeVersion = 1;
 			volume.Enabled = true;
 			result.Add( volume );
@@ -269,7 +282,8 @@ public abstract partial class He2Mount
 
 /// <summary>
 /// Textures the engine needs for a stage's light in another form than the game has them, as children of this one:
-/// <c>field_NAME</c> (a light field's colours), <c>open_XxYxZ</c> (its "nothing in the way" companion), <c>cube_NAME</c>
+/// <c>field_NAME</c> (a light field's colours), <c>open_XxYxZ</c> (its "nothing in the way" companion),
+/// <c>still_XxYxZ</c> (its "no probe moved" companion), <c>cube_NAME</c>
 /// (a cube turned to the engine's axes), <c>sky_NAME</c> (a cube in the game's axes, in small colours), <c>sky_ambient</c>.
 /// </summary>
 sealed class StageLightLoader( StageRow row, MasterLevel levels ) : ResourceLoader<He2Mount>
@@ -287,7 +301,7 @@ sealed class StageLightLoader( StageRow row, MasterLevel levels ) : ResourceLoad
 	protected override async Task<object> LoadAsync()
 	{
 		await GameTask.MainThread();
-		return Texture.Create( 1, 1 ).WithName( Host.TextureName( PathOf( row ) ) ).WithAnonymous( false ).WithData( new byte[] { 0, 0, 0, 255 } ).Finish();
+		return Texture.Create( 1, 1 ).WithName( Host.TextureName( PathOf( row ) ) ).WithAnonymous( true ).WithData( new byte[] { 0, 0, 0, 255 } ).Finish();
 	}
 
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
@@ -312,8 +326,8 @@ sealed record LightTexture( int Width, int Height, int Depth, int Mips, ImageFor
 {
 	/// <summary>A cube has no depth.</summary>
 	public Texture Create( string name ) => Depth == 0
-		? Texture.CreateCube( Width, Height, Format ).WithName( name ).WithAnonymous( false ).WithStaticUsage().WithMips( Mips ).WithData( Data ).Finish()
-		: Texture.CreateVolume( Width, Height, Depth, Format ).WithName( name ).WithAnonymous( false ).WithStaticUsage().WithMips( 1 ).WithData( Data ).Finish();
+		? Texture.CreateCube( Width, Height, Format ).WithName( name ).WithAnonymous( true ).WithStaticUsage().WithMips( Mips ).WithData( Data ).Finish()
+		: Texture.CreateVolume( Width, Height, Depth, Format ).WithName( name ).WithAnonymous( true ).WithStaticUsage().WithMips( 1 ).WithData( Data ).Finish();
 }
 
 /// <summary>The light of a stage's cubes on surfaces. Worked out once for all its light fields, on worker threads.</summary>
@@ -354,7 +368,7 @@ sealed class BakedLight( StageBuild stage )
 
 	List<(System.Numerics.Matrix4x4, bool, float, Vector3[])> Read()
 	{
-		var all = stage.OfExtension( "probe" ).SelectMany( e => ReflectionProbeFile.Read( e.Read() ).Probes )
+		var all = stage.OfExtension( "probe" ).SelectMany( e => stage.Read( e, d => ReflectionProbeFile.Read( d ).Probes ) ?? [] )
 			.Where( p => stage.Find( p.TextureName, "dds" ) is not null )
 			.OrderBy( p => MathF.Abs( p.RotationScale.GetDeterminant() ) ).ToList();
 		var result = new (System.Numerics.Matrix4x4, bool, float, Vector3[])[all.Count];
@@ -385,6 +399,14 @@ static class LightTextures
 			for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i % 8 < 4 ? 255 : 0);
 			return new( n[0] * OctaDistance, n[1] * OctaDistance, n[2], 1, ImageFormat.DXT1, data );
 		}
+		if ( name.StartsWith( "still_" ) )
+		{
+			// Per probe how far it was moved out of a wall (nowhere) and that it counts.
+			var n = name[6..].Split( 'x' ).Select( int.Parse ).ToArray();
+			var data = new byte[n[0] * n[1] * n[2] * 4];
+			for ( int i = 3; i < data.Length; i += 4 ) data[i] = 255;
+			return new( n[0], n[1], n[2], 1, ImageFormat.RGBA8888, data );
+		}
 		var baked = source();
 		var stage = baked.Stage;
 		if ( name.StartsWith( "cube_" ) ) return stage.Find( name[5..], "dds" ) is { } cube ? Cube( Open( stage, cube ) ) : null;
@@ -396,7 +418,7 @@ static class LightTextures
 		}
 		if ( name.StartsWith( "field_" ) && stage.Find( name[6..], "dds" ) is { } field )
 			foreach ( var file in stage.OfExtension( "lf" ) )
-				if ( LightField.Read( file.Read() ).Nodes.FirstOrDefault( n => n.Name == name[6..] ) is { } node ) return Field( baked, node, Open( stage, field ) );
+				if ( stage.Read( file, d => LightField.Read( d ).Nodes )?.FirstOrDefault( n => n.Name == name[6..] ) is { } node ) return Field( baked, node, Open( stage, field ) );
 		return null;
 	}
 
@@ -433,9 +455,14 @@ static class LightTextures
 		var weights = new float[Octa * Octa][];
 		for ( int d = 0; d < weights.Length; d++ ) weights[d] = colored ? Lobes( GameNormal( d ) ) : Visibility( GameNormal( d ) );
 
-		// The engine's x, y, z are the game's z, x, y. One more probe on every side repeats the edge.
-		int Clamp( int i, int n ) => Math.Clamp( i - 1, 0, n - 1 );
-		return Field( Math.Max( nz + 2, 4 ), Math.Max( nx + 2, 4 ), Math.Max( ny + 2, 4 ), ( x, y, z, d ) =>
+		// The engine's x, y, z are the game's z, x, y. One more probe on every side repeats the edge; a side too long for
+		// that is resampled, as PlaceField spaces it.
+		int Clamp( int i, int n )
+		{
+			int count = StageLight.Padded( n );
+			return n + 2 <= count ? Math.Clamp( i - 1, 0, n - 1 ) : (i * (n - 1) + (count - 1) / 2) / (count - 1);
+		}
+		return Field( StageLight.Padded( nz ), StageLight.Padded( nx ), StageLight.Padded( ny ), ( x, y, z, d ) =>
 		{
 			var sum = Vector3.Zero;
 			for ( int block = 0; block < 6; block++ ) sum += Block( block, Clamp( y, nx ), Clamp( z, ny ), Clamp( x, nz ) ) * weights[d][block];

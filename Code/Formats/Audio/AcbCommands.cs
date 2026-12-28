@@ -37,7 +37,7 @@ public readonly struct AcbCommand
 		return sb.ToString();
 	}
 
-	/// <summary>Parses a whole command blob (to its end, as vgmstream and acb.py do; a list's terminator is code 0 with size 0).</summary>
+	/// <summary>Parses a whole command blob (to its end, as vgmstream does; a list's terminator is code 0 with size 0).</summary>
 	public static AcbCommand[] ParseList( ReadOnlySpan<byte> blob )
 	{
 		if ( blob.Length < 3 ) return Array.Empty<AcbCommand>();
@@ -67,45 +67,45 @@ public readonly struct AcbCommand
 }
 
 /// <summary>
-/// Command codes this reader interprets. Names from vgmstream / XV2 ACE where known; status per notes/audio.md section 8
-/// ([X] = read from the game's own CRI runtime, the command reader at 0x140afcf90).
+/// Command codes this reader interprets. Names from vgmstream / XV2 ACE where known. What a command does was checked
+/// against the game's own sound runtime, except where it says unverified.
 /// </summary>
 public static class AcbCommandCode
 {
 	// Parameters (Sequence / Track / Synth command lists).
-	public const int Pitch = 5;              // s16 cents, additive along the path [D]
-	public const int PitchRandom = 8;        // u16 cents, random offset of up to this much either way [X]
-	public const int PanAngle = 11;          // s16, 0.1 degree [D]
-	public const int Mute = 33;              // u8 [X]
-	public const int EnvelopeAttack = 36;    // u16 ms, u16 curve [U]
-	public const int EnvelopeHold = 37;      // u32 ms [U]
-	public const int EnvelopeDecay = 38;     // u16 ms, u16 curve [U]
-	public const int EnvelopeSustain = 39;   // u16 level / 10000 [U]
+	public const int Pitch = 5;              // s16 cents, additive along the path
+	public const int PitchRandom = 8;        // u16 cents, random offset of up to this much either way
+	public const int PanAngle = 11;          // s16, 0.1 degree
+	public const int Mute = 33;              // u8
+	public const int EnvelopeAttack = 36;    // u16 ms, u16 curve (unverified)
+	public const int EnvelopeHold = 37;      // u32 ms (unverified)
+	public const int EnvelopeDecay = 38;     // u16 ms, u16 curve (unverified)
+	public const int EnvelopeSustain = 39;   // u16 level / 10000 (unverified)
 	public const int EnvelopeRelease = 40;   // u16 ms, u16 curve [V vs CSB eg_rel]
-	public const int PlayChance = 43;        // u8 percent: the sequence only plays this often (50 on Shadow's action voices) [X]
-	public const int PitchWithRandom = 60;   // s16 cents, u16 random range cents (equivalent to 5 + 8) [X]
+	public const int PlayChance = 43;        // u8 percent: the sequence only plays this often (50 on Shadow's action voices)
+	public const int PitchWithRandom = 60;   // s16 cents, u16 random range cents (equivalent to 5 + 8)
 	public const int Category = 65;          // u32 ACF category id [V]
-	public const int MinDistance = 68;       // f32 [X]
-	public const int MaxDistance = 69;       // f32 [X]
-	public const int PanType = 70;           // u8: 0 pan3D, 1 3D positioning, 2 auto [U]
-	public const int CueLimit = 79;          // u16 count, u16 limit group of the sheet, u8 kind: at most count plays of the group at once [X]
-	public const int ComboTime = 94;         // u32 ms, then 10 zero bytes: only on the one combo-sequential sequence (sd_multi_lock, 1000) [U]
+	public const int MinDistance = 68;       // f32
+	public const int MaxDistance = 69;       // f32
+	public const int PanType = 70;           // u8: 0 pan3D, 1 3D positioning, 2 auto (unverified)
+	public const int CueLimit = 79;          // u16 count, u16 limit group of the sheet, u8 kind: at most count plays of the group at once
+	public const int ComboTime = 94;         // u32 ms, then 10 zero bytes: only on the one combo-sequential sequence (sd_multi_lock, 1000) (unverified)
 	public const int BusSend = 111;          // u16 StringValue index, u16 level / 10000 [V]
-	public const int MaxPitchHint = 121;     // s16 cents: precomputed maximum pitch; never applied [D]
-	public const int Volume = 146;           // f32 linear [X]
-	public const int VolumeWithRandom = 148; // f32 volume, f32 random range either way [X]
+	public const int MaxPitchHint = 121;     // s16 cents: precomputed maximum pitch; never applied
+	public const int Volume = 146;           // f32 linear
+	public const int VolumeWithRandom = 148; // f32 volume, f32 random range either way
 
 	// Timeline (TrackEvent command lists).
 	public const int End = 0;
 	public const int StartOffset = 997;      // u32 ms the track's timeline starts at, u16 [D: _enm_mecha_foot Length]
-	public const int LoopEnd = 1199;         // u16 loop id, ... jump back to the matching 1201 [D]
-	public const int LoopStart = 1201;       // u16 loop id, u16 count (0xFFFF = infinite) [D]
+	public const int LoopEnd = 1199;         // u16 loop id, ... jump back to the matching 1201
+	public const int LoopStart = 1201;       // u16 loop id, u16 count (0xFFFF = infinite)
 	public const int NoteOff = 1000;         // stop the track's voices (vgmstream name; unused in SxSG)
 	public const int NoteOn = 2000;          // u16 kind (2 synth, 3 sequence), u16 index [V]
-	public const int Wait = 2001;            // u32 ms [D]
+	public const int Wait = 2001;            // u32 ms
 	public const int NoteOnWithNo = 2003;    // u16 kind, u16 index, ... (vgmstream name; unused in SxSG)
 	public const int NoteOnWithDuration = 2004; // u16 kind, u16 index, u32 ms (vgmstream name; unused in SxSG)
-	public const int WaitDetail = 2005;      // u16 after every 2001 (0/150/190); does not count in Cue.Length [U]
+	public const int WaitDetail = 2005;      // u16 after every 2001 (0/150/190); does not count in Cue.Length (unverified)
 	public const int TrackEnd = 4000;        // stops the voices this track started [D: _enm_mecha_foot Length]
 }
 
@@ -214,10 +214,10 @@ public sealed class AcbParameters
 	/// <summary>3D pan angle in degrees (11; -29.9 / +29.9 on stereo pairs built from two mono waves).</summary>
 	public float? PanAngle { get; }
 
-	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto (CRI CriAtomExPanType numbering, [U]).</summary>
+	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto (CRI CriAtomExPanType numbering, unverified).</summary>
 	public int? PanType { get; }
 
-	/// <summary>3D attenuation distances (68, 69); metres in HE2 units [U].</summary>
+	/// <summary>3D attenuation distances (68, 69); metres in HE2 units (unverified).</summary>
 	public float? MinDistance { get; }
 	public float? MaxDistance { get; }
 
@@ -238,7 +238,7 @@ public sealed class AcbParameters
 	public int CueLimit { get; }
 	public int CueLimitGroup { get; } = -1;
 
-	/// <summary>94: how long a combo-sequential sequence waits for the next trigger before restarting at its first track [U].</summary>
+	/// <summary>94: how long a combo-sequential sequence waits for the next trigger before restarting at its first track (unverified).</summary>
 	public int? ComboTimeMs { get; }
 
 	/// <summary>121: the authoring tool's maximum-pitch hint (sum of pitches + 2 x random ranges + AISAC maxima). Informational; never apply it.</summary>

@@ -33,14 +33,37 @@ sealed class He2ModelLoader( PacEntry entry, string extension ) : ResourceLoader
 
 	protected override async Task<object> LoadAsync()
 	{
+		// Not thrown on: the engine would hand the exception to everything that waits for the same model
+		try { return await Make(); }
+		catch ( Exception e ) when ( e is not OperationCanceledException )
+		{
+			Log.Warning( $"{Path}: {e.GetType().Name}: {e.Message}" );
+			return null;
+		}
+	}
+
+	/// <summary>A part's material, or the plain one when the game's can't be read.</summary>
+	async Task<Material> MaterialOf( He2Mount host, He2Part part )
+	{
+		try { return await host.LoadMaterial( entry.Archive, part.MaterialName, part.Slot ); }
+		catch ( Exception e ) when ( e is not OperationCanceledException )
+		{
+			Log.Warning( $"{Path}: material {part.MaterialName}: {e.GetType().Name}: {e.Message}" );
+			return Material.Load( "materials/default.vmat" );
+		}
+	}
+
+	async Task<object> Make()
+	{
 		var host = Host;
 		bool creature = IsCreature;
 		var (geometry, ragdoll, idle) = await GameTask.RunInThreadAsync( () =>
 		{
 			var read = He2Geometry.Read( entry, extension );
+			read.Trim( host.Library, entry.Archive );
 			return (read, creature ? He2Ragdoll.Of( read ) : null, He2StockClip.Of( host, entry, read ));
 		} );
-		var materials = await GameTask.WhenAll( geometry.Parts.Select( p => host.LoadMaterial( entry.Archive, p.MaterialName, p.Slot ) ) );
+		var materials = await GameTask.WhenAll( geometry.Parts.Select( p => MaterialOf( host, p ) ) );
 		var builder = await GameTask.RunInThreadAsync( () => He2Models.Build( Path, geometry, materials, ragdoll, idle ) );
 
 		// Named resources are only safe to create on the main thread (see the texture loader).
@@ -65,9 +88,32 @@ struct He2Vertex
 	[VertexLayout.BlendWeight] public Color32 Weights;
 }
 
+/// <summary>
+/// A vertex without uv sets 2 and 3, which most scenery has no use for. The engine keeps a mesh's vertices three times over
+/// (twice in memory, once on the graphics card), and a large stage has ten million. The bone data stays although scenery
+/// has no bones: without it some of the game's surfaces draw with wrong colours.
+/// </summary>
+struct He2SceneryVertex( He2Vertex v )
+{
+	[VertexLayout.Position] public Vector3 Position = v.Position;
+	[VertexLayout.Normal] public Vector3 Normal = v.Normal;
+	[VertexLayout.Tangent] public Vector4 Tangent = v.Tangent;
+	[VertexLayout.TexCoord( 0 )] public Vector2 Uv = v.Uv;
+	[VertexLayout.TexCoord( 1 )] public Vector2 Uv1 = v.Uv1;
+	[VertexLayout.Color] public Color32 Color = v.Color;
+	[VertexLayout.BlendIndices] public Color32 Bones = v.Bones;
+	[VertexLayout.BlendWeight] public Color32 Weights = v.Weights;
+}
+
 /// <summary>The triangles of a model that share a material, mesh slot and visibility group.</summary>
 sealed class He2Part
 {
+	/// <summary>Whether its vertices have bones or more than two sets of uvs.</summary>
+	public bool IsRich;
+
+	/// <summary>Whether <see cref="He2SceneryVertex"/> says all there is to say about its vertices.</summary>
+	public bool IsTrimmed;
+
 	public string Group;
 	public string MaterialName;
 	public MeshRenderSlot Slot;
@@ -138,6 +184,20 @@ sealed class He2Geometry
 		result.Parts.RemoveAll( p => p.Indices.Count == 0 );
 		result.LodDistances = He2Lods.Of( file, Math.Min( file.Lods.Count, MaxLods ) );
 		return result;
+	}
+
+	/// <summary>
+	/// Marks the parts that need neither bones nor uv sets 2 and 3. Where a material reads a set its mesh doesn't have (117
+	/// meshes of the game), the first set stands in for it (see <see cref="He2Models.Add"/>), and the part stays whole.
+	/// </summary>
+	public void Trim( PacLibrary library, PacArchive near )
+	{
+		foreach ( var parts in Parts.Where( p => !p.IsRich ).GroupBy( p => p.MaterialName ) )
+		{
+			var material = string.IsNullOrEmpty( parts.Key ) ? null : library.Resolve( near, parts.Key, "material" );
+			bool readsMore = material is not null && MaterialFile.Read( material.Read() ).Textures.Any( t => t.TexcoordIndex > 1 );
+			foreach ( var part in parts ) part.IsTrimmed = !readsMore;
+		}
 	}
 
 	/// <summary>The bone of each node of a coarser level, by name; a node the finest level lacks counts as its parent.</summary>
@@ -213,23 +273,25 @@ static class He2Models
 		// Parts the game shows and hides by name become body groups of two choices, one of them empty. The engine starts with
 		// the choice added first and has room for 64 in a model.
 		var switchable = geometry.Parts.Select( p => p.Group ).Where( g => !string.IsNullOrEmpty( g ) ).Distinct().Take( 32 ).ToHashSet();
-		foreach ( var group in switchable.Where( StartsHidden ) ) builder.AddMesh( Nothing( materials[0] ), group, 0 );
+		var hidden = switchable.Where( g => StartsHidden( g, switchable ) ).ToHashSet();
+		foreach ( var group in hidden ) builder.AddMesh( Nothing( materials[0] ), group, 0 );
 
 		for ( int i = 0; i < geometry.Parts.Count; i++ )
 		{
 			var part = geometry.Parts[i];
 			var mesh = new Mesh( part.MaterialName, materials[i] ) { Bounds = part.Bounds };
-			mesh.CreateVertexBuffer( part.Vertices.Count, part.Vertices );
+			if ( part.IsTrimmed ) mesh.CreateVertexBuffer( part.Vertices.Count, part.Vertices.ConvertAll( v => new He2SceneryVertex( v ) ) );
+			else mesh.CreateVertexBuffer( part.Vertices.Count, part.Vertices );
 			mesh.CreateIndexBuffer( part.Indices.Count, part.Indices );
 
 			bool grouped = switchable.Contains( part.Group );
-			int choice = grouped && StartsHidden( part.Group ) ? 1 : 0;
+			int choice = grouped && hidden.Contains( part.Group ) ? 1 : 0;
 			if ( lods > 1 && grouped ) builder.AddMesh( mesh, part.Lod, part.Group, choice );
 			else if ( lods > 1 ) builder.AddMesh( mesh, part.Lod );
 			else if ( grouped ) builder.AddMesh( mesh, part.Group, choice );
 			else builder.AddMesh( mesh );
 		}
-		foreach ( var group in switchable.Where( g => !StartsHidden( g ) ) ) builder.AddMesh( Nothing( materials[0] ), group, 1 );
+		foreach ( var group in switchable.Where( g => !hidden.Contains( g ) ) ) builder.AddMesh( Nothing( materials[0] ), group, 1 );
 
 		if ( ragdoll is not null ) ragdoll.AddTo( builder );
 		else if ( !geometry.IsTerrain && He2Hull.Of( geometry ) is { } hull ) builder.AddCollisionHull( hull );
@@ -239,11 +301,13 @@ static class He2Models
 
 	/// <summary>
 	/// Shut eyelids, the mouth for the other side of the face, wreckage and motion blur wait until the game needs them.
+	/// Rouge has one mouth only, and it is called the right one: a right mouth waits when there is a left one too.
 	/// </summary>
-	public static bool StartsHidden( string group ) =>
-		HiddenAtFirst.Any( word => group.Contains( word, StringComparison.OrdinalIgnoreCase ) );
+	public static bool StartsHidden( string group, IEnumerable<string> all ) =>
+		HiddenAtFirst.Any( word => group.Contains( word, StringComparison.OrdinalIgnoreCase ) )
+		|| group.Contains( "mouthR", StringComparison.OrdinalIgnoreCase ) && all.Any( g => g.Contains( "mouthL", StringComparison.OrdinalIgnoreCase ) );
 
-	static readonly string[] HiddenAtFirst = ["eyelid", "mouthR", "_brk", "break", "blur"];
+	static readonly string[] HiddenAtFirst = ["eyelid", "_brk", "break", "blur"];
 
 	/// <summary>A mesh too small to see, for the empty choice of a body group.</summary>
 	static Mesh Nothing( Material material )
@@ -259,6 +323,7 @@ static class He2Models
 	public static void Add( this He2Part part, ModelMesh mesh, MeshVertices source, int[] boneOfNode )
 	{
 		int first = part.Vertices.Count;
+		part.IsRich |= boneOfNode is not null || source.TexCoord( 2 ) is not null;
 		var signs = source.Tangents is null ? null : source.BinormalSigns();
 		var uv0 = source.TexCoord( 0 );
 		var uv1 = source.TexCoord( 1 ) ?? uv0;

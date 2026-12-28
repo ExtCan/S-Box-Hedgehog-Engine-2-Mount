@@ -31,6 +31,18 @@ public sealed class StageInfo : Component
 	/// <summary>Speed (units per second) a run starts with, for RUNNING.</summary>
 	[Property] public float StartSpeed { get; set; }
 
+	/// <summary>
+	/// Where the game starts a run, for a character of the game: often in the air or at speed. The stage's spawn point is
+	/// where an ordinary player appears, which is on solid ground.
+	/// </summary>
+	[Property] public Transform Start { get; set; }
+
+	/// <summary>False when the stage names no start; <see cref="Start"/> is then meaningless.</summary>
+	[Property] public bool HasStart { get; set; }
+
+	/// <summary>The stage whose light, sky and settings this one uses: its own, or the one it is played on.</summary>
+	[Property] public string Dressing { get; set; }
+
 	/// <summary>The stage of a scene, or null.</summary>
 	public static StageInfo Of( Scene scene ) => scene?.GetAllComponents<StageInfo>().FirstOrDefault();
 }
@@ -85,15 +97,7 @@ public sealed class StageGround : Component
 	/// What a trace hit, in the game's words: material (stone, iron...) and flags such as Loop (run on it at any angle),
 	/// NotStand, Slider or Amoeba. False when the trace hit something else.
 	/// </summary>
-	public static bool Read( SceneTraceResult trace, out CollisionSurface surface )
-	{
-		surface = default;
-		if ( !trace.Hit || trace.GameObject?.Components.Get<StageGround>() is not { } ground ) return false;
-		var faces = CollisionModel.FacesOf( ground.Source );
-		if ( trace.Triangle < 0 || trace.Triangle >= faces.Length ) return false;
-		surface = faces[trace.Triangle];
-		return true;
-	}
+	public static bool Read( SceneTraceResult trace, out CollisionSurface surface ) => StageSurfaces.Read( trace, out surface );
 }
 
 /// <summary>Reads what a stage says about itself, and where a run starts.</summary>
@@ -113,15 +117,16 @@ sealed class StageStart
 		// Only the layers that name one are read: a stage has thousands of objects.
 		var word = System.Text.Encoding.ASCII.GetBytes( "StartPosition" );
 		var layers = stage.Archives.GeditArchives.Select( stage.Host.Library.Get ).Where( a => a is not null )
-			.SelectMany( a => a.OfExtension( "gedit" ) ).Where( e => e.Read().AsSpan().IndexOf( word ) >= 0 ).ToList();
+			.SelectMany( a => a.OfExtension( "gedit" ) ).Where( e => stage.Read( e, d => d ) is { } data && data.AsSpan().IndexOf( word ) >= 0 ).ToList();
 		start = ObjectWorldSet.Read( layers, SxsgTemplates.Get() ).Objects().FirstOrDefault( o => o.Type == "StartPosition" );
 	}
 
-	public void Place()
+	public void Place( string dressing )
 	{
 		var info = stage.Root.AddComponent<StageInfo>();
 		info.Code = stage.Row.Name;
 		info.Title = title;
+		info.Dressing = dressing;
 		if ( config is not null )
 		{
 			info.DeathHeight = (float)(stage.Row.DeadHeight ?? config.GetFloat( "common.deadline" )) * He2Space.Scale;
@@ -132,11 +137,7 @@ sealed class StageStart
 		if ( start is null ) return;
 		info.StartType = start.Parameters?.Get( "m_startType" )?.ToString();
 		info.StartSpeed = (start.Parameters?.GetFloat( "m_speed" ) ?? 0) * He2Space.Scale;
-		var go = new GameObject( stage.Root, true, "Start" )
-		{
-			WorldPosition = He2Space.Position( start.Transform.Position ),
-			WorldRotation = He2Space.FromGeditEuler( start.Transform.Rotation ),
-		};
-		go.AddComponent<SpawnPoint>();
+		info.Start = new Transform( He2Space.Position( start.Transform.Position ), He2Space.FromGeditEuler( start.Transform.Rotation ) );
+		info.HasStart = true;
 	}
 }

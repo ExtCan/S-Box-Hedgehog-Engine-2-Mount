@@ -5,8 +5,7 @@ using System;
 using System.Text;
 
 /// <summary>
-/// Collision layer of a .btmesh shape or primitive (the exe's <c>HeightFieldConfigData::LayerType</c>, 32 values; names
-/// in notes/gameplay.md 6.1). Level terrain uses 0..9 only: Solid* are walkable world collision, Through carries kill
+/// Collision layer of a .btmesh shape or primitive (the game's <c>HeightFieldConfigData::LayerType</c>, 32 values). Level terrain uses 0..9 only: Solid* are walkable world collision, Through carries kill
 /// and damage volumes, Camera blocks only the camera, SolidThrough holds the invisible air walls, Liquid is water.
 /// </summary>
 public enum CollisionLayer : uint
@@ -46,7 +45,7 @@ public enum CollisionLayer : uint
 }
 
 /// <summary>
-/// Surface material of a collision face (the exe's <c>::MaterialType</c>, 33 values; level.md calls it the surface
+/// Surface material of a collision face (the game's <c>::MaterialType</c>, 33 values, the surface
 /// type): bits 24..31 of the per-face surface word. It drives footstep sounds/effects and hazards (Dead, DeadAnydir,
 /// Damage, Lava), water (Water, Sea, MudWater on the Liquid layer) and invisible walls (Air).
 /// </summary>
@@ -88,7 +87,7 @@ public enum CollisionMaterial : byte
 }
 
 /// <summary>
-/// Surface attribute bits of a collision face: bits 0..23 of the per-face surface word (exe table of 22 names; bit 19 is
+/// Surface attribute bits of a collision face: bits 0..23 of the per-face surface word (the game's table of 22 names; bit 19 is
 /// unnamed and unused). Common in SxSG: Unsupported (cannot be stood on), Loop (run on steep/inverted surfaces at
 /// speed), Amoeba (Doom Morph), Decelerate, Slider, NotStand, Wall.
 /// </summary>

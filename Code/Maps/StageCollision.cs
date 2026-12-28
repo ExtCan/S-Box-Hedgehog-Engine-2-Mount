@@ -38,12 +38,12 @@ sealed class StageCollision
 		this.stage = stage;
 		clouds = stage.OfExtension( "pccol" );
 		placed = new List<Placement>[clouds.Count];
-		var instances = clouds.Select( c => PointCloud.Read( c.Read() ).Instances ).ToList();
+		var instances = clouds.Select( c => stage.Read( c, d => PointCloud.Read( d ) )?.Instances ?? [] ).ToList();
 		var files = instances.SelectMany( i => i ).Select( i => i.ResourceName ).Distinct()
 			.Select( n => (Name: n, File: LevelResources.ResolveCollision( n, file => stage.Find( file[..file.LastIndexOf( '.' )], LevelResources.CollisionExtension ) )) )
 			.Where( f => f.File is not null ).ToList();
 		var kinds = new StageVolumeKind[files.Count][];
-		Sandbox.Utility.Parallel.For( 0, files.Count, i => kinds[i] = CollisionModel.KindsOf( BulletMesh.Read( files[i].File.Read() ) ) );
+		Sandbox.Utility.Parallel.For( 0, files.Count, i => kinds[i] = stage.Read( files[i].File, d => CollisionModel.KindsOf( BulletMesh.Read( d ) ) ) ?? [] );
 
 		var models = new Dictionary<string, List<(string Path, StageVolumeKind Kind)>>();
 		for ( int i = 0; i < files.Count; i++ )
@@ -113,8 +113,14 @@ sealed class CollisionModelLoader( PacEntry entry, StageVolumeKind kind ) : Reso
 {
 	protected override async Task<object> LoadAsync()
 	{
-		var builder = await GameTask.RunInThreadAsync( () => CollisionModel.Build( Path, BulletMesh.Read( entry.Read() ), kind ) );
+		var (builder, surfaces) = await GameTask.RunInThreadAsync( () =>
+		{
+			var file = BulletMesh.Read( entry.Read() );
+			// What the ground is made of is asked for in the middle of a game: worked out here, it costs no frame then.
+			return (CollisionModel.Build( Path, file, kind ), kind == StageVolumeKind.Solid ? CollisionModel.Triangles( file, kind ).Faces.ToArray() : null);
+		} );
 		await GameTask.MainThread();
+		if ( surfaces is not null ) CollisionModel.Keep( Path, surfaces );
 		return builder.Create();
 	}
 
@@ -299,16 +305,19 @@ static class CollisionModel
 	public static CollisionSurface[] FacesOf( string path )
 	{
 		if ( faces.TryGetValue( path, out var known ) ) return known;
-		CollisionSurface[] result = [];
 		if ( path.StartsWith( "mount://" ) && path.Split( '/' ) is { Length: > 3 } parts && He2Mount.Find( parts[2] ) is { } host )
 		{
 			var name = parts[^1];
 			var archive = host.Library.Get( string.Join( '/', parts[3..^1] ) );
+			// Nothing is kept when there is no answer yet: the game may not be indexed.
 			if ( archive?.Find( name[..^"_collision.vmdl".Length], LevelResources.CollisionExtension ) is { } entry )
-				result = Triangles( BulletMesh.Read( entry.Read() ), StageVolumeKind.Solid ).Faces.ToArray();
+				return faces[path] = Triangles( BulletMesh.Read( entry.Read() ), StageVolumeKind.Solid ).Faces.ToArray();
 		}
-		return faces[path] = result;
+		return [];
 	}
+
+	/// <summary>Remembers what a collision model's triangles are made of.</summary>
+	public static void Keep( string path, CollisionSurface[] surfaces ) => faces[path] = surfaces;
 
 	public static void Forget() => faces.Clear();
 }

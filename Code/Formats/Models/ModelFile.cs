@@ -17,7 +17,7 @@ public enum ModelKind
 }
 
 /// <summary>
-/// A <c>.model</c> or <c>.terrain-model</c> file (notes/model.md): either a NEDARCV1 Needle archive with a lodinfo block
+/// A <c>.model</c> or <c>.terrain-model</c> file: either a NEDARCV1 Needle archive with a lodinfo block
 /// and one resource per LOD, or a single classic sample-chunk resource. Both are read through
 /// <see cref="MirageContainer"/>, which normalises offsets. Data versions 5 and 6 are supported (all of SxSG).
 /// <para>

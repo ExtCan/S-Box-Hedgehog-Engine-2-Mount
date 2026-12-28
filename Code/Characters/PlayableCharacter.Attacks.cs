@@ -11,16 +11,18 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 
 	readonly HashSet<GameObject> struck = new();
 	string striking;
+	bool charged;
 
 	StageParameters Table => NpcFiles.Config( Host, "character/playercommon/player_common" );
 
 	/// <summary>Everything he touches while he attacks is hit once, until the attack is over.</summary>
 	void Strike()
 	{
-		var tag = !motion.Attacking ? null : State switch
+		// A stomp and a boost still count in the step that ends them on what they hit.
+		var tag = !motion.Attacking && State != MoveState.StompLand && !charged ? null : State switch
 		{
 			MoveState.Homing or MoveState.JumpDash => HomingTags.Homing,
-			MoveState.Stomp => HomingTags.Stomp,
+			MoveState.Stomp or MoveState.StompLand => HomingTags.Stomp,
 			MoveState.Slide => HomingTags.Slide,
 			MoveState.Jump or MoveState.DoubleJump or MoveState.Spin => HomingTags.Spin,
 			_ => HomingTags.Boost,
@@ -96,7 +98,8 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 	void IDamageable.IEvents.OnDamaging( IDamageable.DamageEvent e )
 	{
 		// What is meant to kill for sure (the console, leaving the map) still does.
-		if ( e.Victim != GameObject || !Active || e.DamageInfo.Damage >= 10000 ) return;
+		// A hit the game has already refused, such as one from a player while that is switched off, costs nothing.
+		if ( e.Victim != GameObject || !Active || e.Cancelled || e.DamageInfo.Damage >= 10000 ) return;
 		e.Cancelled = true;
 		// He never falls too deep, and his own attacks don't hurt.
 		if ( e.DamageInfo.Tags.Contains( "fall" ) || e.DamageInfo.Attacker == GameObject || e.DamageInfo.Damage <= 0 ) return;

@@ -36,7 +36,7 @@ sealed class PathLine
 /// <summary>
 /// Rebuilds the paths designers drew with objects (Path, PathLine, PathLoop, PathSpiral...): the game makes them when a
 /// stage starts. Path and PathSpiral agree with paths the game stores ready-made elsewhere; the other shapes follow from
-/// their settings. .research/tools/he2paths.py is the version these formulas were checked with.
+/// their settings.
 /// </summary>
 sealed class StagePathBuilder
 {

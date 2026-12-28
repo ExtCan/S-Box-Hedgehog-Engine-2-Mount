@@ -31,17 +31,35 @@ public abstract partial class He2Mount : BaseGameMount
 	/// <summary>A mount:// path for a path relative to this mount, extension included (<c>character/shadow/chr_shadow.vmdl</c>).</summary>
 	public string Asset( string relative ) => $"mount://{Ident}/{relative}";
 
-	string session;
+	/// <summary>
+	/// The name to make a texture of this mount under: its mount path. The engine writes this name into scenes and prefabs,
+	/// so it has to be the same in every session. Make the texture <c>WithAnonymous( true )</c> if it reads from the game's
+	/// files: otherwise the engine hands out an older one of the same name that is still alive, and one from before the game
+	/// was switched off reads through files that are closed.
+	/// </summary>
+	public string TextureName( string relative ) => Asset( relative.EndsWith( ".vtex" ) ? relative : relative + ".vtex" );
 
 	/// <summary>
-	/// The engine's name for a texture of this mount, different each time the game is mounted. While anything still uses a
-	/// texture, the engine hands it out again to whoever makes one of the same name, and a texture from before the mount was
-	/// switched off reads its pixels through files that are closed.
+	/// The game with this ident, ready to use, or null when it isn't switched on. A game that is switched on but that nothing
+	/// has asked for yet is indexed here, which takes a moment the first time.
 	/// </summary>
-	public string TextureName( string relative ) => $"he2/{Ident}/{session}/{relative}";
+	public static He2Mount Find( string ident )
+	{
+		if ( Sandbox.Mounting.Directory.Get( ident ) is not He2Mount { IsMounted: true } mount ) return null;
+		// The engine counts a game as mounted as soon as it is switched on; asking for its folders makes it index.
+		if ( !mount.IsIndexed ) _ = mount.RootFolder;
+		return mount.Library is null ? null : mount;
+	}
 
-	/// <summary>The mounted HE2 game with this ident, or null.</summary>
-	public static He2Mount Find( string ident ) => Sandbox.Mounting.Directory.Get( ident ) is He2Mount { IsMounted: true } m ? m : null;
+	/// <summary>
+	/// What a loader makes, or null when it fails. The engine gives the first caller of a failing loader null, but throws the
+	/// loader's exception at everyone who asked while it was still running, so one bad file would take down all that share it.
+	/// </summary>
+	public static async Task<object> Load( ResourceLoader loader )
+	{
+		try { return loader is null ? null : await loader.GetOrCreate(); }
+		catch ( Exception e ) when ( e is not OperationCanceledException ) { return null; }
+	}
 
 	protected override void Initialize( InitializeContext context )
 	{
@@ -55,7 +73,6 @@ public abstract partial class He2Mount : BaseGameMount
 	protected override Task Mount( MountContext context )
 	{
 		var sw = Stopwatch.StartNew();
-		session = DateTime.UtcNow.Ticks.ToString( "x" );
 		Library = PacLibrary.Scan( Files, "", ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );
 		foreach ( var error in Library.Errors.Take( 50 ) ) Log.Warning( $"{error}" );
 		Log.Info( $"{Title}: indexed {Library.Archives.Count} archives, {Library.Archives.Sum( a => a.Entries.Count )} files in {sw.ElapsedMilliseconds} ms" );

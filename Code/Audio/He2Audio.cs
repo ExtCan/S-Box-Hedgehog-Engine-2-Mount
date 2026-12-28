@@ -11,7 +11,10 @@ namespace HedgehogEngine2;
 /// </summary>
 public static class He2Audio
 {
-	/// <summary>Control ids of the game's shared curves (see <see cref="SetControl"/>).</summary>
+	/// <summary>
+	/// Control ids of the game's shared curves (see <see cref="SetControl"/>). The indoor one only drives a curve that isn't
+	/// applied yet, what it does being unconfirmed, so setting it changes nothing.
+	/// </summary>
 	public const int SlowMotionControl = 1, IndoorReverbControl = 3;
 
 	static readonly List<CuePlayback> active = new();
@@ -58,6 +61,7 @@ public static class He2Audio
 	/// <summary>Reads and decodes a cue's waves ahead of time, so its first play starts at once. Streamed waves are left out.</summary>
 	public static async Task Preload( He2Mount mount, params string[] cues )
 	{
+		if ( Application.IsHeadless ) return;
 		foreach ( var name in cues )
 		{
 			var cue = Find( mount, name );
@@ -67,15 +71,15 @@ public static class He2Audio
 		}
 	}
 
-	/// <summary>Stops every cue, each with its own release.</summary>
+	/// <summary>Stops every cue, each with its own release. The cues some play at their end don't start.</summary>
 	public static void StopAll()
 	{
-		foreach ( var play in active.ToArray() ) play.Stop();
+		foreach ( var play in active.ToArray() ) play.Stop( -1, endCues: false );
 	}
 
 	/// <summary>
-	/// Sets one of the game's shared controls for every cue that listens to it, 0..1. <see cref="SlowMotionControl"/> lowers
-	/// pitch and volume of the effects marked for it, as while time is stopped.
+	/// Sets one of the game's shared controls for every cue that listens to it, 0..1. Only its volume and pitch curves are
+	/// applied. <see cref="SlowMotionControl"/> lowers both on the effects marked for it, as while time is stopped.
 	/// </summary>
 	public static void SetControl( int id, float value ) => controls[id] = value;
 
@@ -83,7 +87,8 @@ public static class He2Audio
 
 	internal static CuePlayback Start( He2Mount mount, AcbCueRef cue, CuePlace place, float volume, float fadeIn, bool music = false )
 	{
-		if ( !cue.IsValid ) return null;
+		// A server without sound has no streams to write to and nobody to hear anything
+		if ( !cue.IsValid || Application.IsHeadless ) return null;
 		var plan = cue.Sheet.GetPlan( cue.Cue );
 		var voices = plan.Evaluate( choices, random, RealTime.NowDouble );
 		if ( voices.Count == 0 ) return null;
@@ -98,10 +103,10 @@ public static class He2Audio
 	/// <summary>Keeps to the sheet's limits: one line of a gameplay voice sheet at a time, and a cap on some groups of effects. The oldest play ends.</summary>
 	static void MakeRoom( CuePlan plan )
 	{
-		int limit = plan.LimitOnePerSheet ? 1 : plan.Parameters.CueLimit;
+		int sheetLimit = plan.Sheet.NumCueLimit, limit = sheetLimit > 0 ? sheetLimit : plan.Parameters.CueLimit;
 		if ( limit <= 0 ) return;
 		var same = active.Where( p => !p.Stopping && p.Plan.Sheet == plan.Sheet
-			&& (plan.LimitOnePerSheet || p.Plan.Parameters.CueLimitGroup == plan.Parameters.CueLimitGroup) ).ToArray();
+			&& (sheetLimit > 0 || p.Plan.Parameters.CueLimitGroup == plan.Parameters.CueLimitGroup) ).ToArray();
 		for ( int i = 0; i <= same.Length - limit; i++ ) same[i].Stop();
 	}
 

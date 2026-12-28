@@ -68,7 +68,10 @@ public sealed class TextureLevels
 	/// <summary>Lets go of what <see cref="ReadSmall"/> read; later reads take it from the file again.</summary>
 	public void DropSmall() => small = null;
 
-	/// <summary>Reads several levels with the file opened once.</summary>
+	/// <summary>
+	/// Reads several levels, opening a streaming package once for all of them. (A texture stored in an archive is read
+	/// through the archive level by level.)
+	/// </summary>
 	public Reader Read() => new( this );
 
 	public sealed class Reader : IDisposable

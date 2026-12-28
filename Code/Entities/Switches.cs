@@ -116,12 +116,9 @@ public sealed class EventConditionGimmick : StageGimmick
 		if ( spent || !source.IsValid() || !P.Ids( "TargetList" ).Contains( source.ObjectId ) ) return;
 		var gimmicks = source.GetComponents<StageGimmick>( true ).ToArray();
 		bool on = gimmicks.Any( g => g.IsOn ), broken = source.GetComponent<BreakableGimmick>( true ) is { Broken: true } || source.GetComponent<EnemySpawner>( true ) is { IsOn: true };
-		met[source.ObjectId] = P.Text( "Trigger" ) switch
-		{
-			"TRIGGERTYPE_DEAD" => broken,
-			"TRIGGERTYPE_OFF" or "TRIGGERTYPE_ON_TO_OFF" => !on,
-			_ => on || broken,
-		};
+		// The game's files spell some of these with one G, so only the end of the name counts.
+		var wanted = P.Text( "Trigger" );
+		met[source.ObjectId] = wanted.EndsWith( "TYPE_DEAD" ) ? broken : wanted.EndsWith( "TYPE_OFF" ) || wanted.EndsWith( "ON_TO_OFF" ) && !wanted.EndsWith( "OFF_TO_ON" ) ? !on : on || broken;
 		var targets = P.Ids( "TargetList" ).ToList();
 		bool done = P.Is( "Condition", "CONDITION_ALL" ) ? targets.All( id => met.GetValueOrDefault( id ) ) : targets.Any( id => met.GetValueOrDefault( id ) );
 		if ( !done ) return;

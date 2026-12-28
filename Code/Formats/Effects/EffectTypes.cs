@@ -3,7 +3,7 @@ namespace HedgehogEngine2.Formats.Effects;
 using System.Numerics;
 
 // The values a .cemt file holds, by the part of the effect they describe. Names ending in a number or starting with
-// "Unknown" are fields whose use isn't settled; .research/notes/effects.md says what is known of each.
+// "Unknown" are fields whose use isn't settled; they are read and kept, and nothing is drawn from them.
 
 public enum EmissionShape { Point, Sphere, Disc, Cylinder, Line, Torus, Cube, Mesh, Fixed }
 public enum EmissionMode { Time, Distance }

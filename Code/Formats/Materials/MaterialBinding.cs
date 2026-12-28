@@ -57,10 +57,10 @@ public sealed class ParameterBinding
 	public string Source { get; internal set; }
 
 	/// <summary>The material's value (first value of the float4); zero when <see cref="FromMaterial"/> is false.
-	/// For alpha_threshold: (byte / 255, 0, 0, 0) [U].</summary>
+	/// For alpha_threshold: (byte / 255, 0, 0, 0) (unverified).</summary>
 	public Vector4 Value { get; internal set; }
 
-	/// <summary>False when the material lacks the parameter (the engine then leaves the constant at zero [U]).</summary>
+	/// <summary>False when the material lacks the parameter (the engine then leaves the constant at zero; unverified).</summary>
 	public bool FromMaterial { get; internal set; }
 
 	/// <summary>Components the shader reads (bit 0 = x), 0 if not scanned.</summary>
@@ -70,7 +70,7 @@ public sealed class ParameterBinding
 }
 
 /// <summary>
-/// Render state of a material on a mesh, by material.md's rules: transparent slot = translucent (alpha blended);
+/// Render state of a material on a mesh: transparent slot = translucent (alpha blended);
 /// blendMode 1 = additive; punch-through slot = alpha test at 0.5 (the engine's global <c>g_alphathreshold.x</c>; the
 /// material byte only matters for 15 grass/glass shaders, which may blend it in); noBackFaceCulling = two-sided.
 /// </summary>
@@ -110,7 +110,7 @@ public sealed class MaterialRenderState
 }
 
 /// <summary>
-/// A material bound to its shader (material.md 1, 3.1, 5): every material texture gets the shader texture name
+/// A material bound to its shader: every material texture gets the shader texture name
 /// type + occurrence (<c>diffuse</c>, <c>diffuse1</c>, ... counted in file order); it is bound if the pixel shader
 /// declares that name, otherwise it is an extra the engine ignores (e.g. <c>transparency</c> on ChrAlbedoFalloff_dpn).
 /// Each texture is sampled with vertex UV set = its texcoordIndex. PS material textures with no material texture are

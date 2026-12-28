@@ -39,7 +39,8 @@ public sealed class ShapedModel : Component, Component.ExecuteInEditor
 	{
 		if ( string.IsNullOrEmpty( Source ) ) return;
 		var key = $"{Source}|{Shape}";
-		if ( !made.TryGetValue( key, out var task ) ) made[key] = task = Make( Source, key, Apply );
+		// A read that failed, was called off or found no game is tried again.
+		if ( !made.TryGetValue( key, out var task ) || task.IsCompleted && !(task.IsCompletedSuccessfully && task.Result.IsValid()) ) made[key] = task = Make( Source, key, Apply );
 		var model = await task;
 		if ( !this.IsValid() || !Active || model is null || renderer.IsValid() ) return;
 		renderer = AddComponent<ModelRenderer>();

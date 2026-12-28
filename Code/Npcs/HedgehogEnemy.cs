@@ -127,10 +127,10 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 		bool any = false;
 		foreach ( var other in Scene.FindInPhysics( new Sphere( center, radius ) ) )
 		{
-			var root = other.Root;
-			if ( root == GameObject.Root || already?.Contains( root ) == true || !Harms( root ) ) continue;
-			if ( !Hit( root, attack, WorldPosition ) ) continue;
-			already?.Add( root );
+			var who = EnemyHits.Victim( other );
+			if ( who is null || already?.Contains( who ) == true || !Harms( who ) ) continue;
+			if ( !Hit( who, attack, WorldPosition ) ) continue;
+			already?.Add( who );
 			any = true;
 		}
 		return any;
@@ -142,15 +142,16 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 		bool any = false;
 		foreach ( var part in Scene.Trace.Box( size, center, center + Vector3.Up * 0.1f ).Rotated( turned ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "debris" ).RunAll() )
 		{
-			var root = part.GameObject?.Root;
-			if ( !root.IsValid() || root == GameObject.Root || already.Contains( root ) || !Harms( root ) || !Hit( root, attack, WorldPosition ) ) continue;
-			already.Add( root );
+			var who = EnemyHits.Victim( part.GameObject );
+			if ( who is null || already.Contains( who ) || !Harms( who ) || !Hit( who, attack, WorldPosition ) ) continue;
+			already.Add( who );
 			any = true;
 		}
 		return any;
 	}
 
-	internal bool Harms( GameObject who ) => who.GetComponent<BaseNpc>() is not HedgehogEnemy && who.GetComponentInChildren<IDamageable>() is not null;
+	/// <summary>True for one of <see cref="EnemyHits.Victim"/> that enemies are against: not this one and none of its kind.</summary>
+	internal bool Harms( GameObject who ) => who.IsValid() && who.GetComponent<BaseNpc>() is not HedgehogEnemy;
 
 	/// <summary>Throws whoever this machine moves; players are moved by their own.</summary>
 	[Rpc.Broadcast]

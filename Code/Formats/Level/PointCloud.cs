@@ -82,7 +82,7 @@ public sealed class PointCloud
 /// <summary>
 /// Euler application order of a point-cloud instance, as stored (values from ucsl's pointcloud v2 enum; letters = the
 /// order the axis rotations are applied, first letter first). <see cref="XYZ"/> (R = Rz · Ry · Rx) is verified on the
-/// game data (notes/level.md section 4); 3 and 4 occur only on 30 shadow proxies tilted by 2° and are unverified.
+/// game data; 3 and 4 occur only on 30 shadow proxies tilted by 2° and are unverified.
 /// </summary>
 public enum PointCloudRotationOrder : uint
 {

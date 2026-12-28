@@ -1,7 +1,7 @@
 # Hedgehog Engine 2 mount for s&box
 
 Brings Hedgehog Engine 2 games into [s&box](https://sbox.game) as a game mount: models, ragdolls, sounds, stage objects,
-characters and whole stages, read straight from your own installed copy of the game.
+enemies, a playable character and whole stages, read straight from your own installed copy of the game.
 
 **Work in progress.** The first game is the Shadow Generations half of SONIC X SHADOW GENERATIONS. Other Hedgehog Engine 2
 games are planned, and most of the file readers are already shared.
@@ -12,15 +12,15 @@ There are no game files here, only code and shaders. Without the game installed,
 
 | | State |
 |---|---|
-| Models, materials, textures | 10,500 models and 21,500 textures. All 135 kinds of material in the game are drawn. Rails and wires can look stretched, and one kind of lava is too bright. |
-| Animations and ragdolls | 3,445 animations. All 96 ragdoll models are there; not every one has been tried. |
+| Models, materials, textures | 10,500 models and 21,500 textures. All 135 kinds of material in the game are drawn. Rails and wires can look stretched, one kind of lava is too bright, and some seas are a flat sheet. |
+| Animations and ragdolls | 3,445 animations, played by the game's own state machines. All 96 ragdoll models are there; not every one has been tried. |
 | Sounds and music | 4,245 sounds with the game's own mixing rules. |
-| Stages | All 53 are listed with scenery, collision, light, fog, objects, cameras and music. **Only 8 have been opened and looked at so far, and shaded places are too dark.** In some stages a normal player falls at the start, because the game begins there with a jump or an automatic run. |
-| Stage objects | The game's stages hold 64,000 objects of 321 kinds. The common ones work: rings, springs, dash panels, rails, switches, checkpoints and so on. Many rare ones are only visible. |
-| Effects | The game's own particle effects; still being finished. |
-| Playable Shadow | Being built. |
-| Enemies and other characters | Being built. |
-| Multiplayer | Not tried yet. |
+| Stages | All 53 open, with scenery, collision, light, fog, effects, objects, cameras and music. The light is somewhat brighter than in the game. An ordinary player starts on the nearest solid ground, which can be a few hundred metres into the run; whoever becomes Shadow there begins where the game does. Stages need a lot of memory, and s&box only gives it back when it's closed. |
+| Stage objects | 63,000 objects of 311 kinds. 116 kinds have been tried and work; 119 more are built but haven't been tried one by one. The other 1,300 objects, mostly parts of boss fights and menus, can only be seen. |
+| Effects | All 16,600 files of the game's particle effects are read. Camera shake, particles that bounce off things and drops on the lens are missing. |
+| Playable Shadow | He runs, jumps, boosts, stomps and grinds, with homing attack, side steps, Chaos Spear and Chaos Control, in 3D and in side view, with rings and checkpoints. His Doom powers are missing. |
+| Enemies and other characters | 39 kinds of enemy, five bosses in seven forms and eleven friendly characters. Enemies also stand in the stages. How they behave is rebuilt from the game's settings and animations, not copied, and the bosses are the roughest. The boss fights as the stages play them are missing. |
+| Multiplayer | Written with it in mind, but never tried with a second player. |
 
 ## Installing
 
@@ -34,6 +34,13 @@ You need s&box and SONIC X SHADOW GENERATIONS, both on Steam.
 You can also open `hedgehogengine2.sbproj` in the s&box editor. That is how the mount is developed and tested; the `mounts`
 folder is the usual way for a mount to be installed, but hasn't been tested with this one yet.
 
+## Using it
+
+- The stages are maps, named as in the game's files: `maps/w01a11` and so on.
+- Models, sounds, stage objects, enemies and characters are in the spawn menu.
+- To play as Shadow, spawn him from "Playable Characters", walk up to him and press the use key. The keys for his moves, and
+  the one that gives you your own body back, are shown on the screen for the first few seconds.
+
 ## How it is built
 
 - `Code/Formats` reads the game's files and doesn't depend on s&box: archives, models, materials, textures, animations,
@@ -42,6 +49,8 @@ folder is the usual way for a mount to be installed, but hasn't been tested with
   `Maps`, `Environment` (light and air), `Entities` (stage objects), `Effects`, `Npcs`, `Characters` and `Cameras`.
 - `Assets/shaders` has the surface shader for all of the game's materials, and the ones for particles, fog and exposure.
   The compiled `.shader_c` files are included because s&box doesn't compile a mount's shaders itself.
+- When you change the code while the editor is open, tables in static fields keep their old values until the editor is
+  started again.
 
 ## Credits
 
