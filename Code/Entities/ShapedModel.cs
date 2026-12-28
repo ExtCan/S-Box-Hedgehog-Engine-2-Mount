@@ -15,7 +15,8 @@ public sealed class ShapedModel : Component, Component.ExecuteInEditor
 	[Property] public string Source { get; set; }
 
 	/// <summary>
-	/// <c>stretch bone from to</c> moves a bone along its Y from one height to another (metres);
+	/// <c>stretch bone from to</c> moves a bone along its Y from one height to another (metres), and with one more word keeps
+	/// only what has a material ending like that;
 	/// <c>tile nx ny nz dx dy dz</c> repeats the model in a centred grid (the game's axes, metres).
 	/// </summary>
 	[Property] public string Shape { get; set; }
@@ -35,13 +36,22 @@ public sealed class ShapedModel : Component, Component.ExecuteInEditor
 		renderer = null;
 	}
 
+	/// <summary>The model, unless it is still being made.</summary>
+	internal Model Ready => made.TryGetValue( $"{Source}|{Shape}", out var task ) && task.IsCompletedSuccessfully ? task.Result : null;
+
+	/// <summary>A model in its new shape, made only once. Main thread.</summary>
+	internal static Task<Model> Of( string source, string shape )
+	{
+		var key = $"{source}|{shape}";
+		// A read that failed, was called off or found no game is tried again.
+		if ( !made.TryGetValue( key, out var task ) || task.IsCompleted && !(task.IsCompletedSuccessfully && task.Result.IsValid()) ) made[key] = task = Make( source, key, g => Apply( g, shape ) );
+		return task;
+	}
+
 	async Task Show()
 	{
 		if ( string.IsNullOrEmpty( Source ) ) return;
-		var key = $"{Source}|{Shape}";
-		// A read that failed, was called off or found no game is tried again.
-		if ( !made.TryGetValue( key, out var task ) || task.IsCompleted && !(task.IsCompletedSuccessfully && task.Result.IsValid()) ) made[key] = task = Make( Source, key, Apply );
-		var model = await task;
+		var model = await Of( Source, Shape );
 		if ( !this.IsValid() || !Active || model is null || renderer.IsValid() ) return;
 		renderer = AddComponent<ModelRenderer>();
 		renderer.Flags |= ComponentFlags.NotSaved;
@@ -88,11 +98,15 @@ public sealed class ShapedModel : Component, Component.ExecuteInEditor
 		}
 	}
 
-	void Apply( He2Geometry geometry )
+	static void Apply( He2Geometry geometry, string shape )
 	{
-		var words = Shape.Split( ' ' );
+		var words = shape.Split( ' ' );
 		float At( int i ) => float.Parse( words[i], CultureInfo.InvariantCulture );
-		if ( words[0] == "stretch" ) Stretch( geometry, words[1], new Vector3( 0, 0, (At( 3 ) - At( 2 )) * He2Space.Scale ) );
+		if ( words[0] == "stretch" )
+		{
+			if ( words.Length > 4 ) geometry.Parts.RemoveAll( p => !p.MaterialName.EndsWith( words[4], StringComparison.OrdinalIgnoreCase ) );
+			Stretch( geometry, words[1], new Vector3( 0, 0, (At( 3 ) - At( 2 )) * He2Space.Scale ) );
+		}
 		else if ( words[0] == "tile" ) Tile( geometry, (int)At( 1 ), (int)At( 2 ), (int)At( 3 ), new System.Numerics.Vector3( At( 4 ), At( 5 ), At( 6 ) ) );
 		else if ( words[0] == "stagger" ) Copy( geometry, Stagger( At( 1 ), At( 2 ), At( 3 ), At( 4 ) ) );
 	}

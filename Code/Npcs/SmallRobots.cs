@@ -42,8 +42,8 @@ public sealed class EggFlyer : HedgehogEnemy
 	}
 }
 
-/// <summary>The Twister: a top with blades. Slow it can be hit, fast it can't, and it hurts whoever touches it then.</summary>
-[Title( "Twister" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
+/// <summary>The Cyclone: a top with blades. Slow it can be hit, fast it can't, and it hurts whoever touches it then.</summary>
+[Title( "Cyclone" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
 public sealed class Twister : HedgehogEnemy
 {
 	[Sync] bool Fast { get; set; }
@@ -95,8 +95,8 @@ public sealed class Twister : HedgehogEnemy
 	protected override void Interrupted() => Fast = false;
 }
 
-/// <summary>The Beeton: flies up to someone, stops, fires and goes away again.</summary>
-[Title( "Beeton" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
+/// <summary>The Buzz Bomber: flies up to someone, stops, fires and goes away again.</summary>
+[Title( "Buzz Bomber" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
 public sealed class Beeton : HedgehogEnemy
 {
 	const float Turning = 180;
@@ -132,7 +132,7 @@ public sealed class Beeton : HedgehogEnemy
 }
 
 /// <summary>The Egg Pawn of the present: walks up to a distance and fires bursts with one hand or with both.</summary>
-[Title( "Egg Pawn with guns" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
+[Title( "Egg Pawn (Gun)" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
 public sealed class EggPawnGun : HedgehogEnemy
 {
 	const float Turning = 180;
@@ -228,8 +228,8 @@ public sealed class EggTank : HedgehogEnemy
 	protected override string DeadSound => "enm_eggtank_dead";
 }
 
-/// <summary>The Motora: a robot on one wheel that rushes at someone, drifts round and comes again.</summary>
-[Title( "Motora" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
+/// <summary>The Moto Bug: a robot on one wheel that rushes at someone, drifts round and comes again.</summary>
+[Title( "Moto Bug" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]
 public sealed class Motora : HedgehogEnemy
 {
 	const float Turning = 240;

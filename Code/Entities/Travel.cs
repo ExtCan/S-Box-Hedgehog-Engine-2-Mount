@@ -6,7 +6,7 @@ namespace HedgehogEngine2;
 /// A road of wind in Kingdom Valley: a path one glides along like on a rail. Most only blow once the pinwheel in front of
 /// them was set turning.
 /// </summary>
-[Title( "Wind Road" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "air" )]
+[Title( "Wind Rail" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "air" )]
 public sealed class WindRoadGimmick : StageGimmick
 {
 	/// <summary>Mount path of the piece of ribbon that is repeated along the road.</summary>
@@ -46,8 +46,8 @@ public sealed class WindRoadGimmick : StageGimmick
 	}
 }
 
-/// <summary>The pinwheel at the start of a wind road: whoever touches it sets it turning, which makes the wind blow and tosses them up into it.</summary>
-[Title( "Pinwheel" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "toys" )]
+/// <summary>The pinwheel at the start of a wind rail: whoever touches it sets it turning, which makes the wind blow and tosses them up into it.</summary>
+[Title( "Wind Switch" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "toys" )]
 public sealed class PinwheelGimmick : StageGimmick, IHomingTarget
 {
 	float nextAt;
@@ -199,9 +199,17 @@ public sealed class GeyserGimmick : StageGimmick
 	public const float Radius = 1.25f;
 	public static float HeightOf( StageParameters p ) => p.Text( "size" ) switch { "SIZE_M" => 8, "SIZE_L" => 10, _ => 5 };
 
-	bool off, up = true;
+	/// <summary>
+	/// The water, one effect for each size. The names without "_lod0" stand for this one near by and a plainer one far away.
+	/// </summary>
+	string Water => $"ef_geyser_splash0{P.Text( "size" ) switch { "SIZE_M" => 2, "SIZE_L" => 3, _ => 1 }}_lod0";
+
+	bool off, up;
 	float since;
+	HedgehogEffect water;
 	readonly HashSet<IStageActor> carried = new();
+	/// <summary>Those on their way up from a jump.</summary>
+	readonly HashSet<IStageActor> jumped = new();
 
 	protected override void Begin()
 	{
@@ -215,6 +223,14 @@ public sealed class GeyserGimmick : StageGimmick
 		since = Time.Now + P.Number( "firstWaitTime" );
 		if ( P.Ids( "enemy" ).FirstOrDefault() is var id && !off && StageEvents.Get( Scene ).Find( id ) is { } enemy && StageActor.Of( enemy.GameObject ) is { } who )
 			who.Launch( new StageLaunch { Velocity = Vector3.Up * P.Number( "jumpSpeed" ) * M, KeepTime = P.Number( "keepVelocityTime" ) } );
+	}
+
+	protected override void OnDisabled()
+	{
+		base.OnDisabled();
+		// Water that is switched off with its object would start again with it, also between two eruptions.
+		foreach ( var effect in GetComponentsInChildren<HedgehogEffect>( true ).ToArray() ) effect.GameObject.Destroy();
+		up = false;
 	}
 
 	bool Erupting
@@ -233,8 +249,10 @@ public sealed class GeyserGimmick : StageGimmick
 		bool erupts = Erupting;
 		if ( erupts != up )
 		{
+			// Its model is only the hole in the ground, which stays.
 			up = erupts;
-			foreach ( var water in GetComponentsInChildren<ModelRenderer>( true ).ToArray() ) water.Enabled = up;
+			if ( water.IsValid() ) water.Stop();
+			water = up && !Application.IsHeadless && He2Mount.Find( "shadowgenerations" ) is { } mount ? He2Effects.PlayOn( GameObject, mount, null, Water ) : null;
 		}
 		carried.RemoveWhere( w => !w.GameObject.IsValid() || !up );
 		if ( !up ) return;
@@ -245,11 +263,15 @@ public sealed class GeyserGimmick : StageGimmick
 		foreach ( var who in Inside.ToArray() )
 		{
 			if ( who.Riding ) continue;
+			// Someone who has jumped is not pulled back before they sink again.
+			if ( jumped.Contains( who ) && Vector3.Dot( who.Velocity, way ) > 0 ) continue;
+			jumped.Remove( who );
 			if ( carried.Add( who ) ) Sound( "obj_z04_geyser_touch" );
 			float high = Vector3.Dot( who.GameObject.WorldPosition - WorldPosition, way );
 			if ( who.WantsJump )
 			{
 				carried.Remove( who );
+				jumped.Add( who );
 				who.Launch( new StageLaunch { Velocity = who.Velocity.WithZ( 0 ) + way * P.Number( "jumpSpeed" ) * M, NoControl = P.Number( "outOfControl" ), KeepTime = P.Number( "keepVelocityTime" ), Pull = gravity } );
 				Sound( "obj_z04_geyser_jump2" );
 				continue;
@@ -261,7 +283,11 @@ public sealed class GeyserGimmick : StageGimmick
 		}
 	}
 
-	protected override void Left( IStageActor who ) => carried.Remove( who );
+	protected override void Left( IStageActor who )
+	{
+		carried.Remove( who );
+		jumped.Remove( who );
+	}
 }
 
 /// <summary>
@@ -346,7 +372,7 @@ public sealed class JumpRopeGimmick : StageGimmick
 /// Switches of Rail Canyon that change between the blue and the red rails of their area, the signs that show which way the
 /// rails go, and the object that says which rails those are.
 /// </summary>
-[Title( "Rail Switch" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "alt_route" )]
+[Title( "Track Switch" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "alt_route" )]
 public sealed class RailSwitchGimmick : StageGimmick, Component.IDamageable
 {
 	/// <summary>Mount paths of the pieces of a blue and a red rail, on the object that knows the rails.</summary>
@@ -420,7 +446,7 @@ public sealed class RailSwitchGimmick : StageGimmick, Component.IDamageable
 /// Holds whoever flies into it for a moment and asks for a button: the right one in time throws them on, the wrong one or
 /// none lets them drop.
 /// </summary>
-[Title( "Jump Selector" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "gamepad" )]
+[Title( "Four-way Cannon" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "gamepad" )]
 public sealed class JumpSelectorGimmick : StageGimmick, IHomingTarget
 {
 	IStageActor who;
@@ -483,7 +509,7 @@ public sealed class JumpSelectorGimmick : StageGimmick, IHomingTarget
 }
 
 /// <summary>The turning drums of the space colony. Solid and turning; that they pull one onto themselves is up to the character.</summary>
-[Title( "Gravity Cylinder" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "sync" )]
+[Title( "Spinning Drum" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "sync" )]
 public sealed class DrumGimmick : StageGimmick
 {
 	CuePlayback hum;

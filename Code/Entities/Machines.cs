@@ -163,10 +163,10 @@ public sealed class SewageGimmick : StageGimmick
 }
 
 /// <summary>
-/// The ogre train of Rail Canyon: starts at a signal, runs along its rails faster and faster, and runs over whoever is on
+/// The armored train of Rail Canyon: starts at a signal, runs along its rails faster and faster, and runs over whoever is on
 /// them.
 /// </summary>
-[Title( "Ogre Train" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "train" )]
+[Title( "Armored Train" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "train" )]
 public sealed class TrainGimmick : StageGimmick
 {
 	readonly List<StagePath> rails = new();
@@ -274,10 +274,10 @@ public sealed class MotionGimmick : StageGimmick
 }
 
 /// <summary>
-/// The chests of White Space. They open for whoever has collected as many gears as they ask for, which in the game are
+/// The Collection Boxes of White Space. They open for whoever has collected as many keys as they ask for, which in the game are
 /// found in the stages.
 /// </summary>
-[Title( "Gear Box" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "inventory_2" )]
+[Title( "Collection Box" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "inventory_2" )]
 public sealed class GearBoxGimmick : StageGimmick, Component.IPressable
 {
 	bool open;

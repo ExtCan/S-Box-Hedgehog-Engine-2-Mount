@@ -128,7 +128,7 @@ public sealed class EventConditionGimmick : StageGimmick
 }
 
 /// <summary>Invisible walls and floors that signals put up and take away.</summary>
-[Title( "Block" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "check_box_outline_blank" )]
+[Title( "Invisible Wall" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "check_box_outline_blank" )]
 public sealed class BlockGimmick : StageGimmick
 {
 	protected override void Begin() => Set( !P.Values.ContainsKey( "size" ) || P.Flag( "initial" ) );
@@ -194,7 +194,7 @@ public sealed class DoorGimmick : StageGimmick
 	}
 }
 
-/// <summary>Point markers and start positions: where to come back to.</summary>
+/// <summary>Checkpoints and start positions: where to come back to.</summary>
 [Title( "Checkpoint" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "flag" )]
 public sealed class CheckpointGimmick : StageGimmick
 {

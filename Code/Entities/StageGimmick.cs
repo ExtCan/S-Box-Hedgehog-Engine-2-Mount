@@ -146,7 +146,7 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 }
 
 /// <summary>For objects that do nothing but appear when another one calls them.</summary>
-[Title( "Appears" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "visibility" )]
+[Title( "Appears on Signal" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "visibility" )]
 public sealed class AppearGimmick : StageGimmick
 {
 	public override void Signal( StageSignal signal ) => Show( signal == StageSignal.On );

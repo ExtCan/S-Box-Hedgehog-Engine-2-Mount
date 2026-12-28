@@ -2,9 +2,8 @@ using System;
 using HedgehogEngine2.Characters;
 using HedgehogEngine2.Formats;
 using HedgehogEngine2.Formats.Level;
+using HedgehogEngine2.Formats.Materials;
 using HedgehogEngine2.Formats.AnimGraph;
-using ClipEvent = HedgehogEngine2.Formats.AnimGraph.MotionEvent;
-using ClipEventKind = HedgehogEngine2.Formats.AnimGraph.MotionEventKind;
 
 namespace HedgehogEngine2;
 
@@ -12,51 +11,75 @@ namespace HedgehogEngine2;
 public sealed partial class PlayableCharacter
 {
 	/// <summary>What the ground under him is made of; footsteps and dust depend on it.</summary>
-	[Sync] public CollisionMaterial Underfoot { get; set; }
+	public CollisionMaterial Underfoot { get => (CollisionMaterial)GroundNumber; set => GroundNumber = (int)value; }
+	/// <summary>The engine sends no enumerations of a mount.</summary>
+	[Sync] int GroundNumber { get; set; }
 
-	readonly Dictionary<(HedgehogAnimator, int), HedgehogEffect> loops = new();
-	readonly Dictionary<(HedgehogAnimator, int), CuePlayback> humming = new();
-	readonly List<HedgehogEffect> trail = new();
-	string trailing;
+	/// <summary>What the marks on his own clips and on those of the ball have started.</summary>
+	readonly Dictionary<HedgehogAnimator, ClipEffects> started = new();
+	/// <summary>Effects and sets of them the game keeps going from code, by name.</summary>
+	readonly Dictionary<string, List<HedgehogEffect>> shown = new();
+	HedgehogTrail trail;
+	bool paced;
+	float gauge = float.MaxValue;
+	int rings = int.MaxValue;
+	HedgehogEffect glint;
+	HighlightOutline edge;
+	/// <summary>How bright the line around him is, where 1 is white.</summary>
+	Vector3 edgeLight;
+	/// <summary>The move and the boost everyone saw a frame ago.</summary>
+	MoveState lastMove;
+	bool lastBoost;
+
+	/// <summary>He has filled his Chaos gauge: sparks surround him until he uses it.</summary>
+	[Sync] public bool GaugeFull { get; set; }
 
 	internal PacArchive Home => Character.LastIndexOf( '/' ) is var cut and > 0 ? Host?.Library.Get( Character[..cut] ) : null;
 
-	void Listen( HedgehogAnimator from ) => from.Happened += e => Marked( from, e );
-
-	/// <summary>A mark on the running clip: dust, sparks, a footstep.</summary>
-	void Marked( HedgehogAnimator from, ClipEvent e )
+	/// <summary>Follows a machine: the marks on its clips are dust, sparks and footsteps.</summary>
+	void Listen( HedgehogAnimator from )
 	{
-		if ( Application.IsHeadless || e.Trigger is not { } trigger || Host is not { } host ) return;
-		bool leaves = e.Kind == ClipEventKind.Leave;
-		if ( trigger.Effect is { } effect )
+		if ( Application.IsHeadless ) return;
+		if ( from == animator && Host is { } game ) _ = He2Effects.Preload( game, Home, BoostBurst, RailSparks, RailLanding, WallKick, SecondJump, SpearHand, RingGlint );
+		var clips = started[from] = new ClipEffects( from, () => Sets( from ), entry => Emit( from.Renderer, entry ), Voice );
+		// Switched off and on again he is listened to afresh, and this one has nothing to say any more.
+		from.Happened += e =>
 		{
-			var slot = (from, effect.Slot);
-			if ( effect.Mode != EffectTriggerMode.OneShot && loops.Remove( slot, out var old ) && old.IsValid() ) old.Stop();
-			if ( leaves || effect.Mode == EffectTriggerMode.End || from == rolling && !Rolled ) return;
-			if ( AnimTriggers.ResolveEffect( Sets( from ), from.Player?.Machine.FindClip( e.Clip ), trigger ) is not { } entry ) return;
-			var made = Emit( from.Renderer, entry );
-			if ( effect.Mode != EffectTriggerMode.OneShot ) loops[slot] = made;
-		}
-		else if ( trigger.Sound is { } sound )
-		{
-			var slot = (from, sound.Slot);
-			if ( sound.Mode == SoundTriggerMode.Loop && humming.Remove( slot, out var old ) ) old?.Stop();
-			if ( leaves ) return;
-			var made = He2Audio.PlayOn( host, OnGround( sound.Cue, "_dirt", Steps( Underfoot ).Sound, c => He2Audio.Find( host, c, Home ).Sheet is not null ), Body, default, 1, Home );
-			if ( sound.Mode == SoundTriggerMode.Loop ) humming[slot] = made;
-		}
+			if ( started.GetValueOrDefault( from ) != clips ) return;
+			clips.Heard( e );
+			// The moment a spear leaves his hand.
+			if ( e is { Kind: Formats.AnimGraph.MotionEventKind.Hit, Trigger: { TriggerType: "STATE_ACTION", Name: "spear" } } && Host is { } host )
+				He2Effects.PlayOnBone( from.Renderer, "Eff_Hand_R", host, Home, SpearHand );
+		};
 	}
 
-	EffdbFile Sets( HedgehogAnimator from ) => NpcFiles.Effects( Host, Home, from == rolling ? NameOf( Character ) + "_spin" : NameOf( Character ) );
-
-	static string NameOf( string path ) => path[(path.LastIndexOf( '/' ) + 1)..];
-
-	HedgehogEffect Emit( SkinnedModelRenderer body, EffdbEmitter entry )
+	/// <summary>A footstep or another sound of a clip, by what he walks on and how fast he is.</summary>
+	CuePlayback Voice( string cue )
 	{
-		var name = OnGround( entry.EffectName, "_ge01", Steps( Underfoot ).Effect, n => He2Effects.Exists( Host, Home, n ) );
-		if ( name == entry.EffectName ) return He2Effects.Play( body, Host, Home, entry );
-		return He2Effects.PlayOnBone( body, entry.BoneName, Host, Home, name );
+		if ( Host is not { } host ) return null;
+		const string Walk = "sd_walk";
+		if ( cue.StartsWith( Walk, StringComparison.Ordinal ) && Numbers?.Jog is { } jog )
+		{
+			// His clips only name the steps of walking.
+			float speed = Speed.Length / He2Space.Scale;
+			if ( speed > jog.SkatingStartSpeed ) cue = "sd_skate";
+			else if ( speed > jog.MaxSpeed ) cue = "sd_run" + cue[Walk.Length..];
+		}
+		return He2Audio.PlayOn( host, OnGround( cue, "_dirt", Steps( Underfoot ).Sound, c => He2Audio.Find( host, c, Home ).Sheet is not null ), Body, default, 1, Home );
 	}
+
+	EffdbFile Sets( HedgehogAnimator from ) => NpcFiles.Effects( Host, Home, from == rolling ? Machine + "_spin" : Machine );
+
+	HedgehogEffect Emit( SkinnedModelRenderer body, EffdbEmitter entry ) => He2Effects.Play( body, Host, Home, entry, Fitting( entry.EffectName ) );
+
+	string Fitting( string effect ) => OnGround( effect, "_ge01", Steps( Underfoot ).Effect, n => He2Effects.Exists( Host, Home, n ) );
+
+	/// <summary>One of the sets of effects the game starts from code.</summary>
+	List<HedgehogEffect> StartSet( string name ) =>
+		Sets( animator )?.FindSet( $"trg_{Machine}@{name}" ) is { } set ? set.Emitters.Select( e => Emit( animator.Renderer, e ) ).ToList() : [];
+
+	/// <summary>An effect the game starts from code by itself: at his feet, or so many metres above them.</summary>
+	HedgehogEffect Start( string effect, float above = 0 ) => He2Effects.PlayOn( Body, Host, Home, Fitting( effect ), new Transform( Vector3.Up * above * He2Space.Scale ) );
 
 	/// <summary>The name for the ground he is on, if the game has one, else the one for earth.</summary>
 	static string OnGround( string name, string plain, string other, Func<string, bool> exists ) =>
@@ -84,75 +107,174 @@ public sealed partial class PlayableCharacter
 		_ => default,
 	};
 
-	/// <summary>The sets that last as long as something is going on.</summary>
+	/// <summary>Every frame: ends what belongs to something that is over, and starts what lasts as long as something goes on.</summary>
 	void ShowEffects()
 	{
 		if ( Application.IsHeadless ) return;
+		if ( !IsProxy && motion is not null ) LookAtTarget();
+		if ( animator.IsValid() && Host is not null ) ShowWarp();
+		Roll( Rolled );
+		foreach ( var clips in started.Values ) clips.Step( CameraDelta );
 		EndSounds();
-		var wanted = !Boosting ? null : Loose ? "air_dash_loop" : "dash_loop";
-		if ( wanted == trailing ) return;
-		foreach ( var old in trail ) if ( old.IsValid() ) old.Stop();
-		trail.Clear();
-		trailing = wanted;
-		trail.AddRange( PlaySet( wanted ) );
+		if ( !IsProxy && motion is not null )
+		{
+			// One that is full from the beginning, as it is outside the stages, is nothing he has earned.
+			bool full = motion.ChaosGauge >= motion.Rules.TimeStop.GaugeMax;
+			GaugeFull = full && (GaugeFull || gauge < motion.Rules.TimeStop.GaugeMax);
+			gauge = motion.ChaosGauge;
+			if ( Rings > rings ) Glint();
+			rings = Rings;
+		}
+		if ( animator.IsValid() && Host is { } host ) ShowMoves( host );
+
+		// While the world stands still, what surrounds him runs on with him.
+		float pace = CameraDelta / MathF.Max( Time.Delta, 1e-6f );
+		if ( pace == 1 && !paced ) return;
+		paced = pace != 1;
+		foreach ( var effect in Body.GetComponentsInChildren<HedgehogEffect>() ) effect.Speed = pace;
+		if ( rolling.IsValid() ) rolling.Speed = pace;
 	}
 
-	/// <summary>Not on the ground.</summary>
-	bool Loose => State is MoveState.Jump or MoveState.DoubleJump or MoveState.Fall or MoveState.AirBoost or MoveState.JumpDash or MoveState.Homing or MoveState.Bounce or MoveState.Stomp or MoveState.Launched or MoveState.WallJump or MoveState.WallLeave;
+	// Effects the game's code names itself.
+	const string BoostBurst = "ef_sd_boost_impact_fv01", RailSparks = "ef_pl_grind01", RailLanding = "ef_pl_grind_land01",
+		WallKick = "ef_ft_wallkick_ge01", SecondJump = "ef_sd_spinatk01_jump01", SpearHand = "ef_sd_cspear01_hand01", RingGlint = "ef_ob_ring_get01";
+	/// <summary>What Movie Shadow draws through the air in a homing attack, where the others leave streaks.</summary>
+	const string FilmTrail = "ef_msd_spinatk02";
 
-	/// <summary>One of the sets of effects the game starts from code.</summary>
-	List<HedgehogEffect> PlaySet( string name )
+	/// <summary>The effects his clips say nothing about: the game starts and ends them with his moves.</summary>
+	void ShowMoves( He2Mount host )
 	{
-		var made = new List<HedgehogEffect>();
-		if ( name is null || !animator.IsValid() ) return made;
-		var full = $"trg_{NameOf( Character )}@{name}";
-		if ( Sets( animator )?.EmitterSets.FirstOrDefault( s => s.ClipName == full ) is { } set )
-			foreach ( var entry in set.Emitters )
-				if ( Emit( animator.Renderer, entry ) is { } effect ) made.Add( effect );
-		return made;
+		bool loose = Loose( State );
+		Keep( "dash_loop", Boosting && !loose, StartSet );
+		Keep( "air_dash_loop", Boosting && loose, StartSet );
+		Keep( "aura_lightgauge", GaugeFull, StartSet );
+		ShowEdge();
+		Keep( RailSparks, State == MoveState.Grind, n => [Start( n )] );
+		bool film = Home?.Find( FilmTrail, "cemt" ) is not null;
+		bool ball = State == MoveState.Homing && !Warps;
+		Keep( FilmTrail, film && ball, n => [Start( n, 0.25f )] );
+		trail ??= new HedgehogTrail( host, Home, Table );
+		// A spring he came at sends him off from its own place.
+		if ( State == MoveState.Launched && lastMove != State ) trail.Forget();
+		trail.Step( Scene, !film && (ball || State is MoveState.JumpDash or MoveState.Stomp), Body.WorldPosition + Body.WorldRotation.Up * FeetBelow, Body.WorldRotation, CameraDelta );
+
+		// In the air the burst belongs to the set.
+		if ( Boosting && !lastBoost && !loose ) Start( BoostBurst );
+		if ( State != lastMove )
+		{
+			if ( State == MoveState.Grind ) Start( RailLanding );
+			if ( State == MoveState.WallJump ) Start( WallKick );
+			if ( State == MoveState.DoubleJump && rolling.IsValid() ) He2Effects.PlayOnBone( rolling.Renderer, "Reference", host, Home, SecondJump );
+			if ( Loose( lastMove ) && OnFeet( State ) )
+			{
+				StartSet( "jump_e" );
+				// Only the clip for landing on the spot has the sound.
+				if ( State != MoveState.Stand ) Voice( "sd_land_dirt" );
+			}
+		}
+		(lastMove, lastBoost) = (State, Boosting);
 	}
 
-	/// <summary>A sound of a move, for everyone.</summary>
+	/// <summary>
+	/// The line of light around him while his gauge is full; the ball has none. The game draws a glowing double of him, blurs it
+	/// and keeps what lies outside him. The engine's outline looks the same. By eye from the game: how much of the glow is
+	/// left in the line, and that it gets thinner the smaller he is on the screen.
+	/// </summary>
+	void ShowEdge()
+	{
+		const float Left = 0.33f;
+		bool on = GaugeFull && !Rolled && !gone;
+		if ( on && !edge.IsValid() && Home?.Find( NameOf( Character ) + "_aurabody", "material" ) is { } file )
+		{
+			var glow = MaterialFile.Read( file.Read(), file.Name );
+			var color = glow.GetFloat4( "diffuse" );
+			edgeLight = new Vector3( color.X, color.Y, color.Z ) * glow.GetFloat4( "Luminance" ).X * Left;
+			edge = Body.AddComponent<HighlightOutline>();
+			(edge.OverrideTargets, edge.Targets, edge.ObscuredColor) = (true, [animator.Renderer], Color.Transparent);
+		}
+		if ( !edge.IsValid() ) return;
+		edge.Enabled = on;
+		if ( !on || Scene.Camera is not { } camera ) return;
+		var light = edgeLight * EffectLight.White( Scene );
+		edge.Color = new Color( light.x, light.y, light.z );
+		// The part of the picture's height that he takes up
+		float metre = camera.PointToScreenNormal( Middle + camera.WorldRotation.Up * He2Space.Scale ).y - camera.PointToScreenNormal( Middle ).y;
+		edge.Width = 0.06f + 0.55f * Math.Clamp( MathF.Abs( metre ), 0, 1 );
+	}
+
+	/// <summary>Something that is on exactly as long as its reason.</summary>
+	void Keep( string name, bool on, Func<string, List<HedgehogEffect>> start )
+	{
+		if ( on && !shown.ContainsKey( name ) ) shown[name] = start( name );
+		else if ( !on && shown.Remove( name, out var old ) )
+			foreach ( var effect in old ) if ( effect.IsValid() ) effect.Stop();
+	}
+
+	static bool Loose( MoveState move ) => move is MoveState.Jump or MoveState.DoubleJump or MoveState.Fall or MoveState.AirBoost or MoveState.JumpDash or MoveState.Homing or MoveState.Bounce or MoveState.Stomp or MoveState.Launched or MoveState.WallJump or MoveState.WallLeave;
+
+	static bool OnFeet( MoveState move ) => move is MoveState.Stand or MoveState.Run or MoveState.Brake or MoveState.QuickTurn or MoveState.Squat or MoveState.Slide or MoveState.Slip or MoveState.Spin or MoveState.Step or MoveState.Drift;
+
+	/// <summary>The one sound without an end that belongs to the boost and not to a move: it goes on from one to the next.</summary>
+	const string BoostSound = "sd_boost_run";
+
+	/// <summary>This one has an end, but the game breaks it off with the move.</summary>
+	const string HomingSound = "sd_homing";
+
+	/// <summary>Sounds that end with something, and the move each belongs to.</summary>
+	readonly List<(CuePlayback Sound, bool Boost, MoveState Move, RealTimeSince Age)> lasting = new();
+
+	/// <summary>A sound of a move, for everyone. One without an end goes on as long as the move.</summary>
 	[Rpc.Broadcast( NetFlags.OwnerOnly )]
-	void Say( string cue )
+	void Say( string cue, int move = 0 )
 	{
 		if ( Application.IsHeadless || Host is not { } host || !Body.IsValid() ) return;
 		var made = He2Audio.PlayOn( host, cue, Body, default, 1, Home );
-		if ( cue is not ("sd_boost_run" or "sd_spin" or "sd_sliding") ) return;
-		if ( lasting.Remove( cue, out var old ) ) old.Sound?.Stop();
-		lasting[cue] = (made, 0);
+		if ( cue == HomingSound || He2Audio.Find( host, cue, Home ).Cue?.IsInfinite == true ) lasting.Add( (made, cue == BoostSound, (MoveState)move, 0) );
 	}
-
-	/// <summary>Cues without an end of their own; they last as long as the move they belong to.</summary>
-	readonly Dictionary<string, (CuePlayback Sound, RealTimeSince Age)> lasting = new();
 
 	void EndSounds()
 	{
-		foreach ( var (cue, (sound, age)) in lasting.ToArray() )
+		for ( int i = lasting.Count - 1; i >= 0; i-- )
 		{
-			bool on = cue switch { "sd_boost_run" => Boosting, "sd_spin" => State == MoveState.Spin, _ => State is MoveState.Slide or MoveState.Slip or MoveState.WallCling };
-			// The state arrives a moment after the sound.
-			if ( on || age < 0.2f ) continue;
+			var (sound, boost, move, age) = lasting[i];
+			// On other machines the move arrives a moment after its sound.
+			if ( (boost ? Boosting : State == move) || age < 0.2f && IsProxy ) continue;
 			sound?.Stop();
-			lasting.Remove( cue );
+			lasting.RemoveAt( i );
 		}
 	}
 
+	/// <summary>
+	/// By eye from the game: the sparks of a ring make an upright circle around his body, while by the file alone they would lie
+	/// flat at his feet.
+	/// </summary>
+	static readonly Transform AroundHim = new( new Vector3( -0.3f, 0, 0.4f ) * He2Space.Scale, Rotation.FromPitch( 90 ) );
+
+	/// <summary>The sparkle of a ring he got. The game shows one of them at a time.</summary>
+	[Rpc.Broadcast( NetFlags.OwnerOnly )]
+	void Glint()
+	{
+		if ( !Application.IsHeadless && !glint.IsValid() && animator.IsValid() && Host is { } host ) glint = He2Effects.PlayOnBone( animator.Renderer, "Eff_Cmn", host, Home, RingGlint, AroundHim );
+	}
+
+	/// <summary>One of the sets, for everyone.</summary>
 	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void Flash( string set )
 	{
-		if ( !Application.IsHeadless ) PlaySet( set );
+		if ( !Application.IsHeadless && animator.IsValid() ) Keep( set, true, StartSet );
 	}
 
 	void Silence()
 	{
-		foreach ( var effect in trail.Concat( loops.Values ) ) if ( effect.IsValid() ) effect.Stop();
-		foreach ( var sound in humming.Values.Concat( lasting.Values.Select( l => l.Sound ) ) ) sound?.Stop();
+		foreach ( var clips in started.Values ) clips.Stop();
+		foreach ( var effect in shown.Values.SelectMany( s => s ) ) if ( effect.IsValid() ) effect.Stop();
+		foreach ( var (sound, _, _, _) in lasting ) sound?.Stop();
+		trail?.Clear();
+		if ( edge.IsValid() ) edge.Destroy();
+		started.Clear();
+		shown.Clear();
 		lasting.Clear();
-		(trailing, animator, rolling) = (null, null, null);
-		trail.Clear();
-		loops.Clear();
-		humming.Clear();
+		(animator, rolling) = (null, null);
 	}
 
 	/// <summary>What happened in a step of the movement.</summary>
@@ -165,7 +287,8 @@ public sealed partial class PlayableCharacter
 					animator?.SetState( e.Name, true );
 					break;
 				case Characters.MotionEventKind.Sound:
-					Say( e.Name );
+					if ( e.Name == HomingSound ) Warps = motion.State == MoveState.Homing && aim is { Id: not null, TakesOver: false };
+					Say( e.Name == HomingSound && Warps ? "sd_telepo_in" : e.Name, (int)motion.State );
 					break;
 				case Characters.MotionEventKind.Hit:
 					Arrive( e.Target );

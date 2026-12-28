@@ -28,6 +28,12 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	/// <summary>Speed of everything.</summary>
 	[Property, Range( 0, 4 ), Sync] public float Speed { get; set; } = 1;
 
+	/// <summary>
+	/// Clip whose mouth is seen instead of that of what plays, over and over, as far as it speaks there: for speaking, where
+	/// the state machine has no layer for it. Empty for none.
+	/// </summary>
+	[Property, Sync] public string Mouth { get; set; } = "";
+
 	/// <summary>Moves the object by what the clips say it travels. Few clips do: the game moves its characters itself.</summary>
 	[Property] public bool ApplyRootMotion { get; set; }
 
@@ -67,6 +73,7 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	BoneTransform[] local, model;
 	He2Pose fit;
 	LooseParts loose;
+	SpeakingMouth mouth;
 	Transform[] pose;
 	SideAnimations side;
 	ModelPhysics ragdoll;
@@ -115,6 +122,9 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 
 	/// <summary>Names of the clips made for this model, or nothing before <see cref="Ready"/>.</summary>
 	public IEnumerable<string> ClipNames => source is null ? [] : library.ClipNames( source );
+
+	/// <summary>Whether <see cref="Play"/> knows a clip of this name; false before <see cref="Ready"/>.</summary>
+	public bool HasClip( string clip ) => source is not null && !string.IsNullOrEmpty( clip ) && library.Has( source, clip );
 
 	// ---------------------------------------------------------------- asking for things
 
@@ -304,6 +314,7 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 			fit = new He2Pose( found.Rig.Skeleton, bones );
 			pose = bones.Select( b => b.Item3 ).ToArray();
 			loose = found.Physics is null ? null : LooseParts.Of( found.Physics, bones.Select( b => b.Name ).ToList() );
+			mouth = new SpeakingMouth( motion, found );
 			local = new BoneTransform[found.Rig.BoneCount];
 			this.model = new BoneTransform[found.Rig.BoneCount];
 			side = new SideAnimations( Renderer );
@@ -421,6 +432,7 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 		(unposed, stale, posed) = (0, false, true);
 		var target = Renderer.SceneModel;
 		player.Evaluate( local );
+		mouth.Apply( Mouth, seconds, local );
 		Pose.LocalToModel( source.Rig.Skeleton.Parents, local, model );
 		var moved = player.RootMotion;
 		travel = He2Space.Transform( moved.Position, moved.Rotation );

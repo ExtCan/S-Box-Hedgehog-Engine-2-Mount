@@ -82,12 +82,33 @@ public sealed class StageCameras : Component
 			SceneTraceResult Trace( float size )
 			{
 				var way = scene.Trace.Sphere( size * He2Space.Scale, He2Space.Position( from ), He2Space.Position( to ) );
-				var solid = way.WithTag( "world" ).WithoutTags( "player", "trigger" ).Run();
+				var solid = Walls( scene, way );
 				// Stages have walls that stop only the camera. They are thin, so a camera that touches one already may pass.
 				var wall = way.HitTriggersOnly().WithTag( StageVolume.TagOf( StageVolumeKind.Camera ) ).Run();
 				return wall.Hit && !wall.StartedSolid && wall.Fraction < solid.Fraction ? wall : solid;
 			}
 		}
+	}
+
+	/// <summary>
+	/// The first of the place's own walls and ground on a way, not somebody or something that is only there. Maps mark theirs
+	/// with the tag "world"; a terrain alone has no tag that tells it from a crate.
+	/// </summary>
+	internal static SceneTraceResult Walls( Scene scene, SceneTrace way )
+	{
+		way = way.WithoutTags( "player", "trigger" );
+		var first = way.WithTag( "world" ).Run();
+		if ( !scene.GetAllComponents<Terrain>().Any() ) return first;
+		// One after the other, and only a few: asking for everything on a long way over a terrain (RunAll) hangs the game.
+		way = way.WithoutTags( "world" ).IgnoreDynamic().IgnoreKeyframed();
+		for ( int i = 0; i < 4; i++ )
+		{
+			var hit = way.Run();
+			if ( hit.Fraction >= first.Fraction ) break;
+			if ( hit.Collider is Terrain ) return hit;
+			way = way.IgnoreGameObject( hit.GameObject );
+		}
+		return first;
 	}
 
 	// ---- One view per character ----

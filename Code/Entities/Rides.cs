@@ -60,7 +60,7 @@ public sealed class StageRails : GameObjectSystem<StageRails>
 }
 
 /// <summary>A handle on a wire that pulls whoever grabs it up.</summary>
-[Title( "Up Reel" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "vertical_align_top" )]
+[Title( "Pulley" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "vertical_align_top" )]
 public sealed class UpReelGimmick : StageGimmick, IHomingTarget
 {
 	IStageActor rider;
@@ -144,7 +144,7 @@ public sealed class UpReelGimmick : StageGimmick, IHomingTarget
 }
 
 /// <summary>A handle that runs down a wire with whoever grabs it.</summary>
-[Title( "Pulley" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "swap_calls" )]
+[Title( "Zip Line" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "swap_calls" )]
 public sealed class PulleyGimmick : StageGimmick, IHomingTarget
 {
 	StagePath wire;
@@ -227,7 +227,7 @@ public sealed class PulleyGimmick : StageGimmick, IHomingTarget
 }
 
 /// <summary>A pole to swing on: jumping in the right half of the swing throws far, in the wrong one only a little.</summary>
-[Title( "Pole" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "remove" )]
+[Title( "Horizontal Bar" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "remove" )]
 public sealed class PoleGimmick : StageGimmick, IHomingTarget
 {
 	/// <summary>Seconds of one turn around the pole. Where the game has this number is not known; this is an estimate.</summary>

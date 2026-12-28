@@ -42,6 +42,8 @@ sealed class StageColors
 {
 	public Vector3 Color1, Color2;
 	public float Alpha1, Alpha2, Luminance1, Luminance2;
+	/// <summary>The colour stays what it is, whatever its curve says.</summary>
+	public bool Keeps1, Keeps2;
 }
 
 /// <summary>Points a ribbon has passed, newest last, in the world.</summary>
@@ -78,9 +80,11 @@ sealed class EmitterState
 	/// <summary>Effects started by this emitter's particles that still play.</summary>
 	public int ChildCount;
 	public Vector3 Velocity;
-	/// <summary>Size of the emitter in the world, per axis.</summary>
+	/// <summary>What the size of the particles is multiplied by, per axis: how large the emitter is, if they follow that.</summary>
 	public Vector3 Scale = Vector3.One;
 
+	/// <summary>Size of the emitter in the world, per axis.</summary>
+	Vector3 worldScale = Vector3.One;
 	Matrix captured, world, draw, drawInverse, emission, emissionInverse, childMatrix;
 	Vector3 lastPlace;
 	float untilNext, pending, interval;
@@ -89,6 +93,11 @@ sealed class EmitterState
 
 	public Matrix Draw => draw;
 	public Vector3 Place => world.Translation;
+	/// <summary>
+	/// The game works these particles out on the graphics card, where some rules differ: a list of colours counts without
+	/// being asked for, nothing stretches with its speed, and there are fewer kinds of forces.
+	/// </summary>
+	public bool OnCard => (Definition.Particle.GpuFlags & 1) != 0;
 
 	public void Start( PlayingEffect playing, EffectDefinition definition, EmitterState parent, ParticleState host, EffectChild link )
 	{
@@ -120,7 +129,8 @@ sealed class EmitterState
 		float before = Age;
 		Age += seconds;
 
-		bool goesOn = !Stopping && Age >= e.StartDelay;
+		// What fades out goes on giving birth until it has; everything else stops at once
+		bool goesOn = (!Stopping || e.Death == EmitterDeath.Fade && Alpha > 0) && Age >= e.StartDelay;
 		if ( e.Duration >= 0 && before - e.StartDelay > e.Duration ) goesOn = false;
 		if ( e.Duration >= 0 && e.Duration < 0.017f && emitted ) goesOn = false;
 		if ( goesOn ) Emit( Math.Min( seconds, Age - e.StartDelay ) );
@@ -179,12 +189,16 @@ sealed class EmitterState
 		else
 		{
 			int flags = Parent.Definition.Emitter.ChildFollowFlags;
-			world = local * (flags == 0 ? captured : Host is null ? Parent.childMatrix
+			// A particle that stays where it was born and lives as long as the effect would leave the lights it carries hanging in
+			// the air when the effect moves on, as with the jets on the wings of the Black Salvo: they go with the emitter instead
+			bool left = Host is { Lifetime: < 0 } && Parent.Definition.Emitter.FollowFlags == 0;
+			world = local * (flags == 0 ? captured : Host is null || left ? Parent.childMatrix
 				: Parent.HostMatrix( Host, flags, Parent.Definition.Emitter.ChildFollowRatio ) * Parent.draw);
 		}
-		Scale = Lengths( world );
+		worldScale = Lengths( world );
 
 		draw = Follow( e.FollowFlags, e.FollowRatio );
+		Scale = Lengths( draw );
 		childMatrix = Follow( e.ChildFollowFlags == 0 ? 16 : e.ChildFollowFlags, e.ChildFollowRatio );
 		if ( !Matrix.Invert( draw, out drawInverse ) ) drawInverse = Matrix.Identity;
 		emission = world * drawInverse;
@@ -201,7 +215,7 @@ sealed class EmitterState
 	{
 		if ( (flags & 16) != 0 ) return world;
 		var result = Matrix.Identity;
-		if ( (flags & 1) != 0 ) result = Matrix.CreateScale( Scale );
+		if ( (flags & 1) != 0 ) result = Matrix.CreateScale( worldScale );
 		if ( (flags & 2) != 0 ) result *= RotationOnly( world );
 		if ( (flags & 4) != 0 ) result.Translation = world.Translation * ratio;
 		return result;
@@ -237,7 +251,7 @@ sealed class EmitterState
 	/// <summary>A push of a force of this origin, in the space particles move in.</summary>
 	public Vector3 FromFieldSpace( Vector3 push, int origin ) => origin switch
 	{
-		0 => Vector3.TransformNormal( push * Playing.Scale, drawInverse ),
+		0 => Vector3.TransformNormal( push, drawInverse ),
 		1 => Vector3.TransformNormal( push, emission ),
 		2 => Vector3.TransformNormal( push * Scale, drawInverse ),
 		_ => push,
@@ -252,12 +266,12 @@ sealed class EmitterState
 		float distance = 1;
 		if ( e.MinDistance >= 0 && e.MaxDistance > e.MinDistance )
 			distance = 1 + Math.Clamp( (Vector3.Distance( Playing.Camera, world.Translation ) - e.MinDistance) / (e.MaxDistance - e.MinDistance), 0, 1 ) * (e.DistanceAttenuation - 1);
-		float volume = (e.AttenuationMode & 1) != 0 ? Math.Abs( Scale.X * Scale.Y * Scale.Z ) : 1;
+		float volume = (e.AttenuationMode & 1) != 0 ? Math.Abs( worldScale.X * worldScale.Y * worldScale.Z ) : 1;
 
 		if ( e.Mode == EmissionMode.Distance )
 		{
 			var place = world.Translation;
-			float moved = Vector3.Distance( place, lastPlace ), step = Math.Max( NextInterval( ref random ) * Playing.Scale, 0.001f );
+			float moved = Vector3.Distance( place, lastPlace ), step = Math.Max( NextInterval( ref random ), 0.001f );
 			untilNext += moved;
 			int count = Math.Min( (int)(untilNext / step), MaxPerTick );
 			for ( int i = 0; i < count; i++ ) Burst( Count( ref random ) * distance * volume, count > 0 ? (i + 1f) / count : 1, 0, ref random );
@@ -349,7 +363,7 @@ sealed class EmitterState
 		p.FirstDirection = EmissionPoint.Unit( p.Velocity, Vector3.TransformNormal( place.Normal, emission ) );
 		p.Motion = 1 + e.VelocityJitter * random.Next();
 
-		p.Lifetime = Spread( d.Lifetime, random.Signed() );
+		p.Lifetime = (d.Flags & 0x1000) != 0 && !Playing.EndsItself ? -1 : Spread( d.Lifetime, random.Next() );   // -1: as long as the effect
 		p.Size = Spread( d.Size, d.Size.Flags != 0 ? 7 : 0, ref random );
 		p.Scale = Spread( d.Scale, d.Scale.Flags, ref random );
 		if ( Inherited.Link is { Size: not 0 } sized ) p.Size = Vector3.Lerp( p.Size, Inherited.Size, sized.Size );
@@ -358,8 +372,8 @@ sealed class EmitterState
 		if ( (d.Flags & 2) != 0 ) spin *= new Vector3( Side( ref random ), Side( ref random ), Side( ref random ) );
 		p.Spin = spin * TurningAxes;
 
-		FirstColors( p.First, d.Colors[0], ref random );
-		FirstColors( p.Second, d.Colors[1], ref random );
+		FirstColors( p.First, d.Colors[0], OnCard, ref random );
+		FirstColors( p.Second, d.Colors[1], OnCard, ref random );
 		if ( Inherited.Link is { } link ) InheritColors( p.First, link );
 
 		if ( d.Type == ParticleType.Stripe )
@@ -426,12 +440,12 @@ sealed class EmitterState
 
 	// ---- Colour
 
-	static void FirstColors( StageColors to, EffectColors from, ref EffectRandom random )
+	static void FirstColors( StageColors to, EffectColors from, bool onCard, ref EffectRandom random )
 	{
 		static Vector3 Color( Jittered[] c, ref EffectRandom random )
 		{
-			float r = random.Signed();
-			return Vector3.Clamp( new Vector3( c[0].Value + c[0].Jitter * r, c[1].Value + c[1].Jitter * r, c[2].Value + c[2].Jitter * r ), default, Vector3.One );
+			float r = c[0].Value + c[0].Jitter * random.Signed(), g = c[1].Value + c[1].Jitter * random.Signed(), b = c[2].Value + c[2].Jitter * random.Signed();
+			return Vector3.Clamp( new Vector3( r, g, b ), default, Vector3.One );
 		}
 		to.Color1 = Color( from.Color1, ref random );
 		to.Color2 = Color( from.Color2, ref random );
@@ -439,8 +453,15 @@ sealed class EmitterState
 		to.Alpha2 = Math.Clamp( from.Alpha2.Value + from.Alpha2.Jitter * random.Signed(), 0, 1 );
 		to.Luminance1 = Spread( from.Luminance1, random.Signed() );
 		to.Luminance2 = Spread( from.Luminance2, random.Signed() );
+		to.Keeps1 = to.Keeps2 = false;
 
 		if ( from.Choices is not { Length: >= 10 } choices ) return;
+		if ( onCard )
+		{
+			to.Keeps1 = Listed( choices, 0, ref to.Color1, ref random );
+			to.Keeps2 = Listed( choices, 3, ref to.Color2, ref random );
+			return;
+		}
 		float pick = random.Next();
 		float Choice( int at, float otherwise, ref EffectRandom random ) => choices[at].Length == 0 ? otherwise : Spread( choices[at][(int)(pick * choices[at].Length)], random.Signed() );
 		if ( Marked( from.Color1[0] ) || Picks( from.ColorCurve1 ) )
@@ -451,6 +472,16 @@ sealed class EmitterState
 		if ( Marked( from.Luminance2 ) || Picks( from.LuminanceCurve2 ) ) to.Luminance2 = Choice( 7, to.Luminance2, ref random );
 		if ( Marked( from.Alpha1 ) || Picks( from.AlphaCurve1 ) ) to.Alpha1 = Choice( 8, to.Alpha1, ref random );
 		if ( Marked( from.Alpha2 ) || Picks( from.AlphaCurve2 ) ) to.Alpha2 = Choice( 9, to.Alpha2, ref random );
+	}
+
+	/// <summary>Takes one of the colours of a list that starts at <paramref name="at"/>; false if the list is empty.</summary>
+	static bool Listed( Jittered[][] choices, int at, ref Vector3 color, ref EffectRandom random )
+	{
+		int count = Math.Min( choices[at].Length, Math.Min( choices[at + 1].Length, choices[at + 2].Length ) );
+		if ( count == 0 ) return false;
+		int pick = Math.Min( (int)(random.Next() * count), count - 1 );
+		color = Vector3.Clamp( new Vector3( choices[at][pick].Value, choices[at + 1][pick].Value, choices[at + 2][pick].Value ), default, Vector3.One );
+		return true;
 	}
 
 	// Values marked so take what was picked from the file's list instead of their own. Many files have a list and no such mark
@@ -479,8 +510,8 @@ sealed class EmitterState
 		Vector3 Color( EffectCurve curve, Vector3 value, uint number ) => curve is not { Tracks.Length: > 0 } || Picks( curve ) ? value
 			: Vector3.Clamp( Three( curve, curve.UseEmitterTime ? Age : p.Age, p.Lifetime, p.Seed + at + number, 7, value, true ), default, Vector3.One );
 
-		one = new Vector4( Color( c.ColorCurve1, first.Color1, 0 ) * Curve( c.LuminanceCurve1, first.Luminance1, 1, false ), Math.Clamp( Curve( c.AlphaCurve1, first.Alpha1, 2, true ), 0, 1 ) * opacity );
-		two = new Vector4( Color( c.ColorCurve2, first.Color2, 3 ) * Curve( c.LuminanceCurve2, first.Luminance2, 4, false ), Math.Clamp( Curve( c.AlphaCurve2, first.Alpha2, 5, true ), 0, 1 ) );
+		one = new Vector4( Color( first.Keeps1 ? null : c.ColorCurve1, first.Color1, 0 ) * Curve( c.LuminanceCurve1, first.Luminance1, 1, false ), Math.Clamp( Curve( c.AlphaCurve1, first.Alpha1, 2, true ), 0, 1 ) * opacity );
+		two = new Vector4( Color( first.Keeps2 ? null : c.ColorCurve2, first.Color2, 3 ) * Curve( c.LuminanceCurve2, first.Luminance2, 4, false ), Math.Clamp( Curve( c.AlphaCurve2, first.Alpha2, 5, true ), 0, 1 ) );
 		gamma = 1 / Math.Max( 0.001f, Curve( c.AlphaGammaCurve, c.AlphaGamma, 6, false ) );
 	}
 
@@ -502,6 +533,8 @@ sealed class EmitterState
 		p.Age += seconds;
 		if ( p.Age < 0 ) p.Age = 0;
 		if ( p.Lifetime >= 0 && p.Age >= p.Lifetime && p.Seen ) return false;
+		// An effect that waits for its particles would wait for ever for these
+		if ( Stopping && p.Lifetime < 0 && Definition.Emitter.Death == EmitterDeath.WaitForParticles ) return false;
 		p.Seen = true;   // even a life shorter than the frame is seen once
 
 		bool moves = (d.Flags & 0x800) == 0;
@@ -525,16 +558,17 @@ sealed class EmitterState
 		p.Extent = size * scale;
 		if ( d.DistanceScaleMultiplier != 1 && d.DistanceScaleMax > d.DistanceScaleMin )
 		{
-			float far = Math.Clamp( (Vector3.Distance( Playing.Camera, Vector3.Transform( p.Position, draw ) ) - d.DistanceScaleMin) / (d.DistanceScaleMax - d.DistanceScaleMin), 0, 1 );
+			float far = Math.Clamp( (Vector3.Distance( Playing.Camera, world.Translation ) - d.DistanceScaleMin) / (d.DistanceScaleMax - d.DistanceScaleMin), 0, 1 );
 			p.Extent *= 1 + (d.DistanceScaleMultiplier - 1) * far;
 		}
 		// Sparks stretch with their speed
-		if ( d.Type == ParticleType.Quad && d.TypeParameters[10] != 0 ) p.Extent.Y *= 1 + 0.5f / Math.Max( scale.Y, 0.01f ) * p.Velocity.Length();
+		if ( d.Type == ParticleType.Quad && d.TypeParameters[10] != 0 && !OnCard ) p.Extent.Y *= 1 + 0.5f / Math.Max( scale.Y, 0.01f ) * p.Velocity.Length();
 
 		Colors( p, p.First, d.Colors[0], 30, opacity * Alpha, out p.Color1, out p.Color2, out p.Gamma1 );
 		Colors( p, p.Second, d.Colors[1], 40, 1, out p.Color3, out p.Color4, out p.Gamma2 );
 
 		if ( p.Trail is not null ) Lay( p, seconds );
+		if ( Stopping ) return true;   // an effect that is ending starts nothing new
 		for ( int i = 0; i < Definition.Children.Length; i++ )
 		{
 			if ( (p.Started >> i & 1) != 0 || Definition.Children[i] is not { } child ) continue;
@@ -602,11 +636,12 @@ sealed class PlayingEffect
 	public EffectRandom Random;
 	/// <summary>Where the effect plays, in the game's space.</summary>
 	public Matrix Root = Matrix.Identity;
-	public float Scale = 1;
 	public Vector3 Camera;
 	/// <summary>Height on screen of something a metre high and a metre away.</summary>
 	public float PixelsPerMetre = 1300;
 	public float Step;
+	/// <summary>Nobody will stop the effect: particles that would live until then get the life their file names instead.</summary>
+	public bool EndsItself;
 
 	readonly Stack<ParticleState> spare = new();
 
@@ -646,8 +681,8 @@ sealed class PlayingEffect
 	}
 
 	/// <summary>
-	/// The effects a particle started stay where the emitter goes on without it. Those of a particle that lived longer than a
-	/// moment end with it; a particle of a single frame only launches them.
+	/// The effects a particle started stay where the emitter goes on without it. They end with a particle that lived longer
+	/// than a moment; a particle of a single frame only launches them.
 	/// </summary>
 	public void ParticleEnded( EmitterState emitter, ParticleState p )
 	{
@@ -656,7 +691,7 @@ sealed class PlayingEffect
 		{
 			if ( child.Host != p ) continue;
 			child.Host = null;
-			if ( p.Lifetime > 0.017f ) child.Stop();
+			if ( p.Lifetime is < 0 or > 0.017f ) child.Stop();
 		}
 	}
 

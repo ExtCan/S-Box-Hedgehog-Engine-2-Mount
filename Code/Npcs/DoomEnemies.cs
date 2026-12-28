@@ -118,8 +118,8 @@ public abstract class DoomEnemy : HedgehogEnemy
 	protected override void Interrupted() => Armored = false;
 }
 
-/// <summary>Doom Soldier: walks up to someone and strikes with its black sword.</summary>
-[Title( "Doom Soldier" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
+/// <summary>Black Warrior: walks up to someone and strikes with its black sword.</summary>
+[Title( "Black Warrior" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
 public sealed class DoomSoldier : DoomEnemy
 {
 	protected override string Voice => "dwarrior";
@@ -173,8 +173,8 @@ public sealed class DoomSoldier : DoomEnemy
 	}
 }
 
-/// <summary>Doom Comet: stands behind its barrier, sends reflectors at those far away and a shock wave at those who come close.</summary>
-[Title( "Doom Comet" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
+/// <summary>Black Wall: stands behind its barrier, sends reflectors at those far away and a shock wave at those who come close.</summary>
+[Title( "Black Wall" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
 public sealed class DoomComet : DoomEnemy
 {
 	protected override string Voice => "dcomet";
@@ -291,8 +291,8 @@ public sealed class DoomComet : DoomEnemy
 	protected override void Interrupted() { base.Interrupted(); Barrier = false; }
 }
 
-/// <summary>Doom Salvo: a flyer that keeps far away and sends homing rays.</summary>
-[Title( "Doom Salvo" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
+/// <summary>Black Salvo: a flyer that keeps far away and sends homing rays.</summary>
+[Title( "Black Salvo" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
 public sealed class DoomSalvo : DoomEnemy
 {
 	protected override string Voice => "dsalvo";
@@ -343,8 +343,8 @@ public sealed class DoomSalvo : DoomEnemy
 	};
 }
 
-/// <summary>Doom Flash: vanishes, appears elsewhere and sends copies of itself through its enemy.</summary>
-[Title( "Doom Flash" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
+/// <summary>Black Flash: vanishes, appears elsewhere and sends copies of itself through its enemy.</summary>
+[Title( "Black Flash" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
 public sealed class DoomFlash : DoomEnemy
 {
 	protected override string Voice => "dflash";
@@ -417,10 +417,10 @@ public sealed class DoomFlash : DoomEnemy
 }
 
 /// <summary>
-/// The Core of the Macho. In the game it sits in a giant that a stage builds around it; on its own it keeps away, throws
+/// The core of the Black Macho. In the game it sits in a giant that a stage builds around it; on its own it keeps away, throws
 /// fire and beats the ground.
 /// </summary>
-[Title( "Doom Core" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
+[Title( "Black Macho Core" ), Category( "Hedgehog Engine 2" ), Icon( "pest_control" )]
 public sealed class DoomCore : DoomEnemy
 {
 	protected override string Voice => "dmacho";

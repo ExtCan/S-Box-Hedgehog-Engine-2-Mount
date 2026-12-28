@@ -98,8 +98,9 @@ static class EffectTables
 			Source2 = Source( e.ColorSource2, e.AlphaSource2 ),
 			AlphaCombine1 = AlphaCombine( e.AlphaOperation ),
 			AlphaCombine2 = AlphaCombine( e.AlphaOperation2 ),
-			Soft = e.SoftMode != 0 && e.SoftDistance > 0
-				? new Vector4( e.SoftDistance * He2Space.Scale, e.SoftOffset * He2Space.Scale, 1, 0 ) : default,
+			// Measured from where the particle counts as being, which is nearer to the camera than it is drawn
+			Soft = e.SoftMode == 2 && e.SoftDistance > 0
+				? new Vector4( e.SoftDistance * He2Space.Scale, (e.SoftOffset + d.Particle.DepthOffset) * He2Space.Scale, 1, 0 ) : default,
 		};
 		var one = ColorCombine( e.ColorOperation );
 		var two = ColorCombine( e.ColorOperation2 );
@@ -124,7 +125,7 @@ static class EffectTables
 			float start = MathF.Cos( e.AngleFadeStart ), range = MathF.Cos( e.AngleFadeEnd ) - start;
 			row.Angle = new Vector4( start, range > 1e-6f ? 1 / range : 1, 1, 0 );
 		}
-		row.Angle.w = e.CullMode;
+		row.Angle.w = e.CullMode switch { 1 => 2, 2 => 1, _ => 0 };   // the file names the side to leave out
 		if ( d.Bend is not null )
 		{
 			// Within one picture of a sheet when it bends the colour texture, on screen when it bends what is behind
@@ -133,7 +134,7 @@ static class EffectTables
 			else row.Distortion.w = d.Bend.Role == 512 ? 1 : 0;
 		}
 		row.Distortion.z = e.Blend == EffectBlend.Add ? 1 : 0;
-		row.Light.x = (e.Flags & 8) != 0 ? 1 : 0;
+		row.Light.x = d.Shines || d.IsLit ? 0 : 1;
 
 		if ( rowCount == rows.Length ) Array.Resize( ref rows, rowCount * 2 );
 		rows[rowCount++] = row;

@@ -44,12 +44,12 @@ public sealed partial class PlayableCharacter : IStageActor
 
 	void IStageActor.Collect( StageItem item, int amount )
 	{
-		if ( IsProxy ) CollectOwner( item, amount );
+		if ( IsProxy ) CollectOwner( (int)item, amount );
 		else Take( item, amount );
 	}
 
 	[Rpc.Owner]
-	void CollectOwner( StageItem item, int amount ) => Take( item, amount );
+	void CollectOwner( int item, int amount ) => Take( (StageItem)item, amount );
 
 	void Take( StageItem item, int amount )
 	{
@@ -178,6 +178,7 @@ public sealed partial class PlayableCharacter : IStageActor
 		motion.Respawn();
 		Show();
 		Put( MotionSpace.Units( motion.Position ), Up );
+		LookAhead( Facing.EulerAngles.yaw );
 	}
 
 	void IStageActor.Checkpoint( Transform place )

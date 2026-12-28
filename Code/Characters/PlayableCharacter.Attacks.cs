@@ -6,8 +6,7 @@ namespace HedgehogEngine2;
 // Whom he hurts, and what happens when others hurt him.
 public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 {
-	/// <summary>How far from the middle of his body an attack reaches: a little more than the body itself.</summary>
-	const float Reach = 0.75f * He2Space.Scale;
+	const float Reach = ShadowMotion.AttackReach * He2Space.Scale;
 
 	readonly HashSet<GameObject> struck = new();
 	string striking;
@@ -103,8 +102,9 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 		e.Cancelled = true;
 		// He never falls too deep, and his own attacks don't hurt.
 		if ( e.DamageInfo.Tags.Contains( "fall" ) || e.DamageInfo.Attacker == GameObject || e.DamageInfo.Damage <= 0 ) return;
-		// Running into things is what he does all day; only what comes flying at him counts.
-		if ( e.DamageInfo.Tags.Contains( "impact" ) && !(e.DamageInfo.Attacker?.GetComponentInParent<Rigidbody>() is { } flying && flying.Velocity.Length > flying.MinImpactDamageSpeed) ) return;
+		// Running into things is what he does all day; only what comes flying at him counts, and of that no splinters: he is in
+		// the middle of those whenever he beats a robot.
+		if ( e.DamageInfo.Tags.Contains( "impact" ) && !(e.DamageInfo.Attacker?.GetComponentInParent<Rigidbody>() is { } flying && !flying.Tags.Has( "debris" ) && flying.Velocity.Length > flying.MinImpactDamageSpeed) ) return;
 		var from = e.DamageInfo.Attacker.IsValid() ? e.DamageInfo.Attacker.WorldPosition : e.DamageInfo.Origin;
 		if ( IsProxy ) HurtOwner( from );
 		else HurtHere( from );
@@ -112,9 +112,31 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 
 	bool HurtHere( Vector3 from ) => motion?.Damage( MotionSpace.Metres( from ) ) ?? false;
 
+	bool falls;
+
+	/// <summary>When the player really dies, it is his body that is left lying there and not the one put aside for him.</summary>
+	void IDamageable.IEvents.OnDying( IDamageable.DyingEvent e )
+	{
+		if ( e.Victim != GameObject || !Active || !Body.IsValid() ) return;
+		falls = e.CreateRagdoll;
+		e.CreateRagdoll = false;
+	}
+
+	/// <summary>Every machine lets go of its own picture of him; the player's object goes right after this.</summary>
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	void Collapse()
+	{
+		if ( Application.IsHeadless || !Body.IsValid() ) return;
+		Silence();
+		if ( Ball.IsValid() ) Ball.Destroy();
+		FallenCharacter.Drop( Body, Speed, Controller );
+		Body = null;
+	}
+
 	/// <summary>Whoever he beats fills his Chaos gauge, by the game's table.</summary>
 	void IDamageable.IEvents.OnDied( IDamageable.DeathEvent e )
 	{
+		if ( e.Victim == GameObject && falls ) Collapse();
 		if ( e.DamageInfo.Attacker != GameObject || e.Victim == GameObject ) return;
 		var kind = (e.Victim.GetComponent<HedgehogNpc>()?.Kind ?? "").Replace( "_", "" );
 		var table = NpcFiles.Config( Host, "misc/gameparam/light_gauge" );

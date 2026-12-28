@@ -20,6 +20,11 @@ public abstract partial class He2Mount
 sealed class MotionSource
 {
 	public PacArchive Home { get; init; }
+
+	/// <summary>The archive with the skeleton its clips are named after: another one for a model that borrows them.</summary>
+	public PacArchive ClipHome { get; init; }
+
+	/// <summary>The bones of the model itself, also when it plays the clips of somebody else.</summary>
 	public MotionRig Rig { get; init; }
 	public AsmFile Machine { get; init; }
 	public string MachineName { get; init; }
@@ -43,12 +48,13 @@ sealed class MotionLibrary( He2Mount mount )
 	readonly ConcurrentDictionary<PacEntry, Lazy<SkeletonPxd>> skeletons = new();
 	readonly ConcurrentDictionary<PacEntry, Lazy<MotionRig>> rigs = new();
 	readonly ConcurrentDictionary<PacEntry, Lazy<AsmFile>> machines = new();
-	readonly ConcurrentDictionary<(PacEntry, string), MotionClip> clips = new();
-	readonly ConcurrentDictionary<(PacEntry, string), bool> loading = new();
+	readonly ConcurrentDictionary<(PacEntry, MotionRig), MotionClip> clips = new();
+	readonly ConcurrentDictionary<(PacEntry, MotionRig), bool> loading = new();
 
 	/// <summary>
 	/// Finds the skeleton and state machine of a model. Variants of a character (<c>enm_man02</c>, <c>chr_shadow_aura</c>) use
-	/// the ones of the name they extend. Null when nothing fits. Any thread.
+	/// the ones of the name they extend. <paramref name="skeleton"/> says whose clips it plays when it has none of its own.
+	/// Null when nothing fits. Any thread.
 	/// </summary>
 	public MotionSource Find( string archive, string model, string machine = null, string skeleton = null )
 	{
@@ -67,10 +73,12 @@ sealed class MotionLibrary( He2Mount mount )
 			names = names.Prepend( asm.Clips[0].ResourceName.Split( '@' )[0] );
 		foreach ( var name in names )
 		{
-			if ( library.Resolve( home, name, "skl.pxd" ) is not { } entry ) continue;
-			var rig = rigs.GetOrAdd( entry, e => new Lazy<MotionRig>( () => new MotionRig( Skeleton( e ) ) ) ).Value;
-			var pba = library.Resolve( home, name, "pba" ) is { } file ? PbaFile.Read( file.Read() ) : null;
-			return new MotionSource { Home = home, Rig = rig, Machine = asm, MachineName = asmEntry?.Name, SkeletonName = name, Physics = pba };
+			if ( library.Resolve( home, name, "skl.pxd" ) is not { } clipBones ) continue;
+			// Who borrows clips still has bones, and quills that swing, of his own.
+			var bones = string.IsNullOrEmpty( skeleton ) ? clipBones : Shorter( model ).Select( n => home.Find( n, "skl.pxd" ) ).FirstOrDefault( e => e is not null ) ?? clipBones;
+			var rig = rigs.GetOrAdd( bones, e => new Lazy<MotionRig>( () => new MotionRig( Skeleton( e ) ) ) ).Value;
+			var pba = library.Resolve( home, bones.Name, "pba" ) is { } file ? PbaFile.Read( file.Read() ) : null;
+			return new MotionSource { Home = home, ClipHome = clipBones.Archive, Rig = rig, Machine = asm, MachineName = asmEntry?.Name, SkeletonName = name, Physics = pba };
 		}
 		return null;
 	}
@@ -93,22 +101,32 @@ sealed class MotionLibrary( He2Mount mount )
 
 	/// <summary>The clips a model of this source can play, without the part before the @.</summary>
 	public IEnumerable<string> ClipNames( MotionSource source ) =>
-		mount.Library.SearchOrder( source.Home ).Take( 1 ).SelectMany( a => a.OfExtension( "anm.pxd" ) )
+		new[] { source.Home, source.ClipHome }.Distinct().SelectMany( a => a.OfExtension( "anm.pxd" ) )
 			.Where( e => e.Name.StartsWith( source.SkeletonName + "@", StringComparison.OrdinalIgnoreCase ) )
 			.Select( e => e.Name[(source.SkeletonName.Length + 1)..] );
+
+	/// <summary>A clip's file, and its name with whose it is. Clips made for one scene are found by its archive: "event/scene/x/chr_y@z".</summary>
+	PacEntry FileOf( MotionSource source, ref string name )
+	{
+		var home = source.Home;
+		if ( name.LastIndexOf( '/' ) is > 0 and var cut ) (home, name) = (mount.Library?.Get( name[..cut] ), name[(cut + 1)..]);
+		if ( !name.Contains( '@' ) ) name = $"{source.SkeletonName}@{name}";
+		return home is null ? null : mount.Library?.Resolve( home, name, "anm.pxd" );
+	}
+
+	public bool Has( MotionSource source, string name ) => FileOf( source, ref name ) is not null;
 
 	/// <summary>A clip for a source's skeleton, or null while it is being read on another thread. Any thread.</summary>
 	public MotionClip Clip( MotionSource source, string name )
 	{
-		if ( !name.Contains( '@' ) ) name = $"{source.SkeletonName}@{name}";
-		if ( mount.Library?.Resolve( source.Home, name, "anm.pxd" ) is not { } entry ) return MotionClip.Missing;
-		var key = (entry, source.SkeletonName);
+		if ( FileOf( source, ref name ) is not { } entry ) return MotionClip.Missing;
+		var key = (entry, source.Rig);
 		if ( clips.TryGetValue( key, out var clip ) ) return clip;
 		if ( loading.TryAdd( key, true ) ) _ = Load( source, entry, name, key );
 		return null;
 	}
 
-	async Task Load( MotionSource source, PacEntry entry, string name, (PacEntry, string) key )
+	async Task Load( MotionSource source, PacEntry entry, string name, (PacEntry, MotionRig) key )
 	{
 		await GameTask.RunInThreadAsync( () =>
 		{
@@ -126,13 +144,30 @@ sealed class MotionLibrary( He2Mount mount )
 	public MotionClip Read( MotionSource source, PacEntry entry, string name )
 	{
 		var file = AnimationPxd.Read( entry.Read(), false );
-		int[] map = null;
+		var extras = Beside( entry );
+		var body = source.Rig.Skeleton;
+		// Its tracks are the bones of the skeleton it is named after.
 		var owner = name.Split( '@' )[0];
-		if ( !owner.Equals( source.SkeletonName, StringComparison.OrdinalIgnoreCase ) && mount.Library.Resolve( entry.Archive, owner, "skl.pxd" ) is { } other )
-			map = source.Rig.Skeleton.Names.Select( Skeleton( other ).IndexOf ).ToArray();
-		else if ( file.TrackCount != source.Rig.BoneCount )
-			return MotionClip.Missing;
-		return new MotionClip { File = file, TrackOfBone = map, Extras = Beside( entry ) };
+		var tracks = mount.Library.Resolve( entry.Archive, owner, "skl.pxd" ) is { } named ? Skeleton( named ) : body;
+		if ( file.TrackCount != tracks.BoneCount ) return MotionClip.Missing;
+		var madeOn = MadeOn( entry, extras, owner ) ?? tracks;
+		if ( madeOn == body && tracks == body ) return new MotionClip { File = file, Extras = extras };
+		if ( file.IsAdditive || ClipFitter.Alike( madeOn, body ) )
+			return new MotionClip { File = file, TrackOfBone = body.Names.Select( tracks.IndexOf ).ToArray(), Extras = extras };
+		return new MotionClip { File = new ClipFitter( tracks, madeOn, source.Rig ).Fit( file ), Extras = extras };
+	}
+
+	/// <summary>
+	/// The body a clip was made on, when that isn't the one it is named after: over two hundred of Shadow's clips are Sonic's,
+	/// made on his body. The eyes that move along with a clip are named after the body it was made on.
+	/// </summary>
+	SkeletonPxd MadeOn( PacEntry clip, SideAnimation[] extras, string owner )
+	{
+		const string Eye = "_eyeL";
+		foreach ( var (_, file) in extras ?? [] )
+			if ( file.Target is { } eye && eye.EndsWith( Eye, StringComparison.OrdinalIgnoreCase ) && !eye[..^Eye.Length].Equals( owner, StringComparison.OrdinalIgnoreCase )
+				&& mount.Library.Resolve( clip.Archive, eye[..^Eye.Length], "skl.pxd" ) is { } bones ) return Skeleton( bones );
+		return null;
 	}
 
 	/// <summary>

@@ -61,8 +61,7 @@ public abstract class HedgehogNpc : BaseNpc
 
 	protected override void OnDisabled()
 	{
-		foreach ( var sound in sounds.Values ) sound?.Stop();
-		sounds.Clear();
+		clips?.Stop();
 		foreach ( var (sound, _, _) in lasting ) sound.Stop();
 		lasting.Clear();
 		hum?.Stop();
@@ -73,7 +72,6 @@ public abstract class HedgehogNpc : BaseNpc
 	protected override void OnDestroy()
 	{
 		if ( Motion.IsValid() ) Motion.Happened -= Heard;
-		foreach ( var effect in effects.Values ) if ( effect.IsValid() ) effect.Stop();
 		base.OnDestroy();
 	}
 
@@ -107,6 +105,7 @@ public abstract class HedgehogNpc : BaseNpc
 		if ( !this.IsValid() ) return;
 		if ( Dying && Networking.IsHost ) Routine.Step();
 		if ( !this.IsValid() ) return;
+		clips?.Step( Time.Delta );
 		Humming();
 		EndLasting();
 	}
@@ -176,8 +175,8 @@ public abstract class HedgehogNpc : BaseNpc
 
 	// ---------------------------------------------------------------- effects and sounds
 
-	readonly Dictionary<int, HedgehogEffect> effects = new();
-	readonly Dictionary<int, CuePlayback> sounds = new();
+	/// <summary>What the marks on its clips started, for as long as it belongs to what it does.</summary>
+	ClipEffects clips;
 
 	/// <summary>What the clips ask for; happens on every machine, since every machine plays them.</summary>
 	void Heard( MotionEvent e )
@@ -191,24 +190,9 @@ public abstract class HedgehogNpc : BaseNpc
 			return;
 		}
 		if ( Application.IsHeadless ) return;
-		bool leaves = e.Kind == MotionEventKind.Leave;
-		if ( trigger.Effect is { } effect )
-		{
-			if ( effects.Remove( effect.Slot, out var old ) && old.IsValid() && (leaves || effect.Mode != EffectTriggerMode.OneShot) ) old.Stop();
-			if ( leaves || effect.Mode == EffectTriggerMode.End ) return;
-			var machine = Motion.Player?.Machine;
-			var file = NpcFiles.Effects( Mount, Home, Info?.Machine );
-			if ( AnimTriggers.ResolveEffect( file, machine?.FindClip( e.Clip ), trigger ) is not { } entry ) return;
-			var made = He2Effects.Play( Renderer, Mount, Home, entry );
-			if ( effect.Mode != EffectTriggerMode.OneShot ) effects[effect.Slot] = made;
-		}
-		else if ( trigger.Sound is { } sound )
-		{
-			if ( sound.Mode == SoundTriggerMode.Loop && sounds.Remove( sound.Slot, out var old ) ) old?.Stop();
-			if ( leaves ) return;
-			var made = He2Audio.PlayOn( Mount, sound.Cue, GameObject, Vector3.Up * Size.z, 1, Home );
-			if ( sound.Mode == SoundTriggerMode.Loop ) sounds[sound.Slot] = made;
-		}
+		clips ??= new ClipEffects( Motion, () => NpcFiles.Effects( Mount, Home, Info?.Machine ), entry => He2Effects.Play( Renderer, Mount, Home, entry ),
+			cue => He2Audio.PlayOn( Mount, cue, GameObject, Vector3.Up * Size.z, 1, Home ) );
+		clips.Heard( e );
 	}
 
 	/// <summary>A sound that goes on for as long as its name is here, such as an engine.</summary>

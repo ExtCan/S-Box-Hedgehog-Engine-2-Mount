@@ -54,8 +54,7 @@ public sealed class ShadowRules
 		Slip = new( Of( "fallSlope" ) );
 		Spin = new( Of( "spin" ) );
 		Step = new( Of( "sidestep" ) );
-		FastStep = new( Of( "sidestep2" ) );
-		StepNeedsSpeed = Of( "quickstep" )["needSpeed"];
+		Shift = new( Of( "shiftrun" ) );
 		Grind = new( Of( "grind" ) );
 		WallJump = new( Of( "walljump" ) );
 		WallRun = new( Of( "wallmove" ) );
@@ -92,8 +91,7 @@ public sealed class ShadowRules
 	public SlipRules Slip { get; }
 	public SpinRules Spin { get; }
 	public StepRules Step { get; }
-	public StepRules FastStep { get; }
-	public float StepNeedsSpeed { get; }
+	public ShiftRules Shift { get; }
 	public GrindRules Grind { get; }
 	public WallJumpRules WallJump { get; }
 	public WallRunRules WallRun { get; }
@@ -267,8 +265,12 @@ public sealed class ShadowRules
 
 	public sealed class StepRules( RuleReader r )
 	{
-		public readonly float StepSpeed = r["stepSpeed"], MaxStepDistance = r["maxStepDistance"], MinStepDistance = r["minStepDistance"],
-			MaxStepSpeed = r["maxStepSpeed"], MinStepSpeed = r["minStepSpeed"];
+		public readonly float Speed = r["speed"], BrakeForce = r["brakeForce"];
+	}
+
+	public sealed class ShiftRules( RuleReader r )
+	{
+		public readonly float StartSpeed = r["startSpeed"], Rate = r["shiftRate"], JumpSpeed = r["jumpSpeed"];
 	}
 
 	public sealed class GrindRules( RuleReader r )

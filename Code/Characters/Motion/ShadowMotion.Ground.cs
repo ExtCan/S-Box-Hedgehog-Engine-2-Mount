@@ -8,10 +8,12 @@ public sealed partial class ShadowMotion
 {
 	/// <summary>How long the quick turn takes: the length of its clip, chr_shadow@brake_quickturn.</summary>
 	public float QuickTurnTime { get; set; } = 0.4f;
+	/// <summary>How long a step to the side takes: the length of its clips, chr_shadow@move_slide_l and _r.</summary>
+	public float StepTime { get; set; } = 0.5f;
 
-	float skateTimer, grazeTime, turnTime, turnSpeed, brakeForce, slideBrake, stepLeft, stepSide, steer, steerSpeed;
+	float skateTimer, turnTime, turnSpeed, brakeForce, slideBrake, steer, steerSpeed;
 	bool brakeFromBoost, brakeEnding;
-	Vector3 turnFrom, turnTo, grazed;
+	Vector3 turnFrom, turnTo;
 
 	/// <summary>How much of the pull along the ground goes his way, metres per second squared.</summary>
 	float SlopePull => ignoreSlope ? 0 : -Vector3.Dot( heading, WorldUp ) * SlopeGravity;
@@ -24,7 +26,8 @@ public sealed partial class ShadowMotion
 	{
 		if ( Pressed( MotionButtons.Jump ) )
 		{
-			Jump();
+			if ( side != 0 ) HopAside();
+			else Jump();
 			return true;
 		}
 		if ( StartBoost() ) return false;
@@ -33,8 +36,11 @@ public sealed partial class ShadowMotion
 			StartLow( speed );
 			return true;
 		}
-		if ( Pressed( MotionButtons.StepLeft ) ) return SideStep( 1, speed );
-		if ( Pressed( MotionButtons.StepRight ) ) return SideStep( -1, speed );
+		if ( State == MoveState.Stand && SidePath is null )
+		{
+			if ( Pressed( MotionButtons.StepLeft ) ) return StepAside( MotionButtons.StepLeft );
+			if ( Pressed( MotionButtons.StepRight ) ) return StepAside( MotionButtons.StepRight );
+		}
 		if ( Held( MotionButtons.Drift ) && speed > rules.Drift.EndSpeed && Wish() != Vector3.Zero )
 		{
 			(steer, steerSpeed) = (0, 0);
@@ -87,9 +93,23 @@ public sealed partial class ShadowMotion
 		}
 
 		var wish = Wish();
-		if ( grazed != Vector3.Zero && Vector3.Dot( wish, grazed ) < 0 && Flat( wish, grazed ) is var beside && beside.Length() > wish.Length() * 0.7f )
-			wish = Vector3.Normalize( beside ) * wish.Length();
-		if ( (grazeTime -= dt) <= 0 ) grazed = Vector3.Zero;
+		grazed.Age += dt;
+		grazedBefore.Age += dt;
+		// Going along it he no longer runs into it: he feels for it, or he would turn towards it again and again.
+		if ( grazed.Age < 0.1f && world.Sweep( centre, centre - grazed.Normal * 0.1f, Radius, out var there ) && Vector3.Dot( there.Normal, grazed.Normal ) > 0.5f )
+			grazed.Age = 0;
+		if ( grazed.Age < 0.1f && Vector3.Dot( wish, grazed.Normal ) < 0 )
+		{
+			// Pushed at a wall he goes along it, up to 45 degrees at full speed, then the slower the straighter.
+			var along = Flat( wish, grazed.Normal );
+			float share = along.Length() / wish.Length();
+			if ( share > AlongWall && !Cornered( along ) )
+			{
+				wish = share > 0.7f ? along / share : along;
+				// A pillar or a door frame along the wall takes his speed, but he goes round it.
+				speed = MathF.Max( speed, rules.Jog.StartSpeed * wish.Length() );
+			}
+		}
 		if ( Control && speed >= rules.Turn.ThresholdSpeed && wish != Vector3.Zero && Vector3.Dot( groundNormal, WorldUp ) > 0
 			&& (!Boosting || boostTime >= 0.2f) && Angle( heading, wish ) >= rules.Turn.ThresholdAngle * ToRadians )
 		{
@@ -111,6 +131,7 @@ public sealed partial class ShadowMotion
 			return;
 		}
 		Velocity = heading * Math.Clamp( speed, 0, rules.Speed.MaxSpeedOver );
+		RunAside( Velocity.Length(), wish != Vector3.Zero || Boosting );
 		MoveOnGround( dt );
 		if ( !Grounded )
 		{
@@ -119,14 +140,31 @@ public sealed partial class ShadowMotion
 		}
 		if ( !touchedWall ) return;
 		TryWallRun( heading * speed );
-		if ( State != MoveState.Run || Velocity.Length() < speed * 0.7f ) return;
-		// Along a wall at a flat angle: he turns with it, and a boost loses nothing (common.wallSlideSlowInBoost). Estimated:
-		// leaning on the wall with the stick counts as straight on.
+		float left = Velocity.Length() / MathF.Max( speed, 1e-3f );
+		if ( State != MoveState.Run || left < AlongWall || Cornered( Velocity ) ) return;
+		// He turns along the wall, and at a flat angle a boost loses nothing (common.wallSlideSlowInBoost). Estimated: how
+		// straight he may run into it, and that the stick then counts as pushed along it.
 		heading = Vector3.Normalize( Velocity );
-		grazed = Unit( Flat( wall.Normal, groundNormal ), Vector3.Zero );
-		grazeTime = 0.1f;
-		if ( Boosting ) Velocity = heading * speed;
+		if ( Boosting && left >= 0.7f ) Velocity = heading * speed;
 	}
+
+	/// <summary>Cosine of the angle to a wall up to which he goes along it instead of stopping: 70 degrees.</summary>
+	const float AlongWall = 0.34f;
+
+	/// <summary>The last two walls he has run into, as directions away from them, and how many seconds ago.</summary>
+	(Vector3 Normal, float Age) grazed, grazedBefore;
+
+	void Graze( Vector3 normal )
+	{
+		if ( Vector3.Dot( normal, grazed.Normal ) < 0.9f ) grazedBefore = grazed;
+		grazed = (normal, 0);
+	}
+
+	/// <summary>
+	/// Whether the way along one wall leads into the other, as where a pillar stands out of a wall. There he runs on the spot;
+	/// following first one and then the other he would turn to and fro.
+	/// </summary>
+	bool Cornered( Vector3 way ) => grazedBefore.Age < 0.25f && Vector3.Dot( way, grazedBefore.Normal ) < -0.05f * way.Length();
 
 	float TurnHeading( Vector3 wish, float degrees, float dt )
 	{
@@ -417,27 +455,69 @@ public sealed partial class ShadowMotion
 		else if ( speed < spin.EndSpeed || !Held( MotionButtons.Stomp ) && speed < rules.Slide.EndSpeed ) BackToGround();
 	}
 
-	bool SideStep( int side, float speed )
+	/// <summary>1 if a shoulder button takes him to his left, -1 to his right: for one who comes towards the camera it is the other way round.</summary>
+	int SideOf( MotionButtons button ) => (button == MotionButtons.StepLeft ? 1 : -1) * (Vector3.Dot( input.View, heading ) < 0 ? -1 : 1);
+
+	/// <summary>From standing: one push to the side, braking until the clip is over.</summary>
+	bool StepAside( MotionButtons button )
 	{
-		var step = speed < rules.StepNeedsSpeed ? rules.Step : rules.FastStep;
-		stepLeft = Mix( step.MinStepDistance, step.MaxStepDistance, Between( speed, step.MinStepSpeed, step.MaxStepSpeed ) );
-		stepSide = side * step.StepSpeed;
-		string way = side > 0 ? "LEFT" : "RIGHT";
-		Enter( MoveState.Step, (speed < rules.StepNeedsSpeed ? "SIDESTEP_" : "QUICKSTEP_") + way, "sd_quick_step" );
+		int way = SideOf( button );
+		Velocity = Vector3.Cross( groundNormal, heading ) * (way * rules.Step.Speed);
+		Enter( MoveState.Step, way > 0 ? "SLIDE_LEFT" : "SLIDE_RIGHT", "sd_quick_step" );
 		return true;
 	}
 
 	void StepSideStep( float dt )
 	{
-		float speed = MathF.Max( Vector3.Dot( Velocity, heading ), 0 );
-		// The last step only goes as far as is left.
-		float side = MathF.Min( MathF.Abs( stepSide ), stepLeft / dt );
-		stepLeft -= side * dt;
-		Velocity = heading * speed + Vector3.Cross( groundNormal, heading ) * (side * MathF.Sign( stepSide ));
+		if ( StartBoost() )
+		{
+			Enter( MoveState.Run, RunAction );
+			return;
+		}
+		Velocity = Unit( Velocity, Vector3.Zero ) * MathF.Max( Velocity.Length() - rules.Step.BrakeForce * dt, 0 );
 		MoveOnGround( dt );
-		Velocity = heading * MathF.Min( speed, MathF.Max( Vector3.Dot( Velocity, heading ), 0 ) );
 		if ( !Grounded ) FallOff();
-		else if ( stepLeft <= 1e-4f || touchedWall ) BackToGround();
+		else if ( StateTime >= StepTime ) Enter( MoveState.Stand, "STAND" );
+	}
+
+	/// <summary>The shoulder button that takes him aside while he runs, and where to: 1 is his left.</summary>
+	MotionButtons shoulder;
+	int side;
+	/// <summary>How fast he goes aside. Not a part of his velocity: he neither turns nor gets faster by it.</summary>
+	Vector3 beside;
+
+	/// <summary>Running with a shoulder button held he goes on the way he looks and to the side as well, by a share of his speed.</summary>
+	void RunAside( float speed, bool pushing )
+	{
+		var asked = !pushing || speed <= rules.Shift.StartSpeed || SidePath is not null || (groundFlags & GroundFlags.Amoeba) != 0 ? MotionButtons.None
+			: Held( MotionButtons.StepLeft ) ? MotionButtons.StepLeft : Held( MotionButtons.StepRight ) ? MotionButtons.StepRight : MotionButtons.None;
+		if ( asked != shoulder )
+		{
+			// Settled when the button goes down: he may turn towards the camera while he holds it.
+			var letter = side > 0 ? "L" : "R";
+			(shoulder, side) = (asked, asked == MotionButtons.None ? 0 : SideOf( asked ));
+			if ( side == 0 )
+			{
+				Tell( MotionEventKind.Action, $"SHIFT_{letter}_END" );
+				Tell( MotionEventKind.Sound, "sd_shift_move_end" );
+			}
+			else
+			{
+				Tell( MotionEventKind.Action, side > 0 ? "SHIFT_L_START" : "SHIFT_R_START" );
+				Tell( MotionEventKind.Sound, "sd_shift_move_start" );
+			}
+		}
+		beside = Vector3.Cross( groundNormal, heading ) * (side * speed * rules.Shift.Rate);
+	}
+
+	/// <summary>A jump out of that is a low one that goes on to the side.</summary>
+	void HopAside()
+	{
+		string action = side > 0 ? "SHIFT_JUMP_L" : "SHIFT_JUMP_R";
+		LeaveGround( groundVelocity );
+		Velocity += WorldUp * rules.Shift.JumpSpeed;
+		LimitRise();
+		Enter( MoveState.Fall, action, "sd_jump" );
 	}
 
 	void StepDrift( float dt )

@@ -14,7 +14,7 @@ sealed class LooseParts
 	{
 		public int Bone;
 		public Vector3 Centre;          // in the bone's space, metres
-		public float Mass, Inertia, Stiffness, Drag;
+		public float Mass, Inertia, Stiffness, Drag, Air;
 		public Vector3 Low, High;       // bend around the bone's axes, radians
 		public Vector3 Bend, Speed;
 		public Vector3 Place, Velocity; // of the centre in the world, metres
@@ -65,7 +65,9 @@ sealed class LooseParts
 				Inertia = body.Mass * ((3 * body.Radius * body.Radius + length * length) / 12 + reach * reach),
 				Stiffness = swinging.Max( l => l.SpringStiffness ),
 			};
-			part.Drag = swinging.Max( l => l.SpringDamping ) / part.Inertia - MathF.Log( 1 - Math.Clamp( body.AngularDamping, 0, 0.99f ) );
+			part.Air = -MathF.Log( 1 - Math.Clamp( body.LinearDamping, 0, 0.99f ) );
+			part.Drag = swinging.Max( l => l.SpringDamping ) / part.Inertia - MathF.Log( 1 - Math.Clamp( body.AngularDamping, 0, 0.99f ) )
+				+ part.Air * part.Mass * reach * reach / part.Inertia;
 			// The change of space moves the axes round: x, y, z become y, z, x.
 			part.Low = He2Space.Direction( new( Low( limits[0] ), Low( limits[1] ), Low( limits[2] ) ) );
 			part.High = He2Space.Direction( new( High( limits[0] ), High( limits[1] ), High( limits[2] ) ) );
@@ -106,7 +108,8 @@ sealed class LooseParts
 				(part.Place, part.Velocity) = (place, velocity);
 				// Being set down somewhere else is not a blow.
 				if ( push.Length > 400 ) push = Vector3.Zero;
-				torque = Vector3.Cross( part.Centre, turn.Inverse * -push ) * part.Mass;
+				// The air holds it back as well: long quills stream behind a runner.
+				torque = Vector3.Cross( part.Centre, turn.Inverse * -(push + velocity * part.Air) ) * part.Mass;
 			}
 			for ( int s = 0; s < steps; s++ )
 			{

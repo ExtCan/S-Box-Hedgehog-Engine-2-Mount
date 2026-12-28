@@ -39,15 +39,17 @@ public sealed class EffectDefinition
 	string modelPath;
 	bool incomplete;
 
-	/// <summary>True when the effect or one it starts goes on until told to stop.</summary>
-	public bool IsEndless => Emitter.Duration < 0 || Children.Any( c => c is not null && c.IsEndless );
-
 	/// <summary>
 	/// Particles that can be seen. Helpers that only carry other effects are sprites too, but have neither a texture nor the
 	/// flag every visible sprite has. A few leftovers name a colour texture or model the game doesn't ship.
 	/// </summary>
 	public bool IsDrawn => !incomplete && Particle.Type is (ParticleType.Plane or ParticleType.Billboard or ParticleType.Quad or ParticleType.Stripe or ParticleType.StripeOfParticles)
 		&& ((Emitter.Flags & 0x10) != 0 || Particle.Textures.Any( t => t.Used ));
+
+	/// <summary>Its colours are relative to the picture's brightness (see <see cref="EffectLight"/>), as of all that glows.</summary>
+	internal bool Shines => (Emitter.Flags & 8) != 0;
+	/// <summary>Smoke, dust and debris: what lights the scene lights them. The rest has its colours in a stage's units of light.</summary>
+	internal bool IsLit => (Emitter.Flags & 10) == 2;
 
 	/// <summary>What was loaded of each game, by its ident.</summary>
 	static readonly Dictionary<string, (PacLibrary Library, Dictionary<string, Task<EffectDefinition>> Effects)> cache = new();
@@ -56,17 +58,42 @@ public sealed class EffectDefinition
 	/// The effect a file in <paramref name="near"/> means by this name, or null when the game has none. Call on the main
 	/// thread; reading happens on a worker.
 	/// </summary>
-	public static Task<EffectDefinition> Load( He2Mount host, PacArchive near, string name )
+	public static Task<EffectDefinition> Load( He2Mount host, PacArchive near, string name ) => Once( host, near, name, "cemt", LoadTree );
+
+	/// <summary>
+	/// A glowing texture that belongs to no effect file, for what has a shape of its own to draw with it. Null when the game
+	/// has none of this name.
+	/// </summary>
+	internal static Task<EffectDefinition> Glow( He2Mount host, PacArchive near, string texture ) => Once( host, near, texture, "dds", LoadGlow );
+
+	static Task<EffectDefinition> Once( He2Mount host, PacArchive near, string name, string kind, Func<He2Mount, PacEntry, Task<EffectDefinition>> load )
 	{
-		if ( host.Library is null ) return Task.FromResult<EffectDefinition>( null );
+		if ( host.Library?.Resolve( near, name, kind ) is not { } entry ) return Task.FromResult<EffectDefinition>( null );
 		// There is no shutdown hook for effects: a new library means the game was mounted again
 		if ( !cache.TryGetValue( host.Ident, out var game ) || game.Library != host.Library )
 			cache[host.Ident] = game = (host.Library, new( StringComparer.OrdinalIgnoreCase ));
-		var entry = host.Library.Resolve( near, name, "cemt" );
-		if ( entry is null ) return Task.FromResult<EffectDefinition>( null );
 		var key = $"{entry}";
 		// Leaving a game cancels what is being read
-		return game.Effects.TryGetValue( key, out var task ) && !task.IsFaulted && !task.IsCanceled ? task : game.Effects[key] = LoadTree( host, entry );
+		return game.Effects.TryGetValue( key, out var task ) && !task.IsFaulted && !task.IsCanceled ? task : game.Effects[key] = load( host, entry );
+	}
+
+	static async Task<EffectDefinition> LoadGlow( He2Mount host, PacEntry entry )
+	{
+		var texture = host.FindTexture( entry.Archive, entry.Name ) is { } loader ? await loader.GetOrCreate() as Texture : null;
+		await GameTask.MainThread();
+		if ( texture is null ) return null;
+		var result = new EffectDefinition
+		{
+			Name = entry.Name, entry = entry,
+			// Texture times colour, added to what is behind, and as bright as the picture makes it (see Shines)
+			Emitter = new EffectEmitter { ColorOperation = 1, AlphaOperation = 1, AlphaSource = 2, Blend = EffectBlend.Add, Flags = 8 },
+			Particle = new EffectParticle(),
+			First = new EffectTexture { Name = entry.Name, Flags = 0x100, Columns = 1, Rows = 1, AddressU = 1, Layers = [new EffectUvLayer { Scale = Vector2.One }] },
+		};
+		result.Textures[0] = texture;
+		result.Pass = EffectTables.PassOf( result );
+		result.Row = EffectTables.Add( result );
+		return result;
 	}
 
 	static async Task<EffectDefinition> LoadTree( He2Mount host, PacEntry entry )
@@ -149,12 +176,15 @@ public sealed class EffectDefinition
 			{
 				var v = part.Vertices[index];
 				var position = v.Position / He2Space.Scale;
+				Color color = v.Color;
 				vertices.Add( new Vertex
 				{
 					// Back from s&box's axes to the game's: the particle's axes are the game's x, y and z
 					Position = new Vector3( position.y, position.z, position.x ),
 					Normal = new Vector3( v.Normal.y, v.Normal.z, v.Normal.x ),
-					TexCoord0 = new Vector4( v.Uv.x, v.Uv.y, 0, 0 ),
+					// Its own opacity and colour: most of these meshes fade out towards their borders
+					TexCoord0 = new Vector4( v.Uv.x, v.Uv.y, color.a, 0 ),
+					TexCoord1 = new Vector4( 0, color.r, color.g, color.b ),
 				} );
 			}
 		Mesh = vertices.ToArray();

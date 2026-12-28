@@ -26,6 +26,9 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	/// <summary>His model inside the mount, without the ending.</summary>
 	[Property] public string Character { get; set; } = "character/shadow/chr_shadow";
 
+	/// <summary>The state machine whose moves he makes, when he has none of his own. It names his clips and effects as well.</summary>
+	[Property] public string Moves { get; set; } = "";
+
 	/// <summary>The object that shows him; it turns every way he does, the player's own stays upright.</summary>
 	[Property] public GameObject Body { get; set; }
 
@@ -37,7 +40,7 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	ShadowMotion motion;
 	PlayerWorld world;
 	Vector3 wanted;
-	bool placedOnce, stood, aside;
+	bool placedOnce, stood, aside, seated;
 
 	/// <summary>The mounted game, or null when it went away.</summary>
 	public He2Mount Host => He2Mount.Find( Game );
@@ -45,8 +48,9 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	/// <summary>What moves him. Null for players on other machines.</summary>
 	public ShadowMotion Motion => motion;
 
-	// What everyone may know.
-	[Sync] public MoveState State { get; set; }
+	// What everyone may know. The engine sends no enumerations of a mount, so his move goes as a number.
+	public MoveState State { get => (MoveState)MoveNumber; set => MoveNumber = (int)value; }
+	[Sync] int MoveNumber { get; set; }
 	[Sync] public Vector3 Up { get; set; } = Vector3.Up;
 	[Sync] public Vector3 Facing { get; set; } = Vector3.Forward;
 	[Sync] public Vector3 Speed { get; set; }
@@ -61,12 +65,12 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	// ---------------------------------------------------------------- in and out
 
 	/// <summary>Turns a player into a character. Call it where the player is controlled; null when it isn't possible.</summary>
-	public static PlayableCharacter Become( PlayerController player, string character, string game = "shadowgenerations", GameObject stand = null )
+	public static PlayableCharacter Become( PlayerController player, string character, string game = "shadowgenerations", GameObject stand = null, string moves = "" )
 	{
 		if ( !player.IsValid() || player.IsProxy || He2Mount.Find( game ) is not { } host || host.GetByPath( host.Asset( character + ".vmdl" ) ) is null ) return null;
 		foreach ( var old in player.GetComponents<PlayableCharacter>( true ).ToArray() ) old.Leave();
 		var made = player.GameObject.AddComponent<PlayableCharacter>( false );
-		(made.Game, made.Character, made.Stand) = (game, character, stand);
+		(made.Game, made.Character, made.Stand, made.Moves) = (game, character, stand, moves ?? "");
 		// Written down before anything changes: other machines get the player as he is afterwards.
 		made.Before = OldBody.Of( player );
 		made.MakeBody();
@@ -88,6 +92,7 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	{
 		if ( !Controller.IsValid() ) return;
 		Before?.Hide( Controller );
+		if ( Host is { } game && Machine != Complete ) _ = FillGaps( game.Motion, Character );
 		if ( IsProxy ) return;
 		if ( Host is not { } host || Read( host, ShadowRules.Forward ) is not { } rules )
 		{
@@ -107,6 +112,7 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		FindBody();
 		Show();
 		Put( MotionSpace.Units( motion.Position ), Up );
+		LookAhead( Controller.EyeAngles.yaw );
 	}
 
 	/// <summary>
@@ -126,12 +132,19 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 
 	/// <summary>
 	/// The one he was taken from stands right in front of him, in a stage where he starts running. While he is played he goes
-	/// through it, by the sandbox's own tag for things that only touch the world.
+	/// through it, by the sandbox's own tag for things that only touch the world. To that tag a map's terrain isn't world: the
+	/// stand has to be held or it would sink into the ground.
 	/// </summary>
 	void PassStand( bool through )
 	{
-		if ( Stand.IsValid() ) Stand.Tags.Set( "nocollide_props", through );
+		if ( !Stand.IsValid() ) return;
+		Stand.Tags.Set( "nocollide_props", through );
+		if ( Stand.GetComponent<Rigidbody>() is not { IsProxy: false } mass ) return;
+		if ( through ) standLoose = mass.MotionEnabled;
+		mass.MotionEnabled = !through && standLoose;
 	}
+
+	bool standLoose = true;
 
 	protected override void OnDisabled()
 	{
@@ -206,24 +219,34 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 			Say( "sd_timestop_out" );
 		}
 		motion.LetGo();
+		climbing = false;
 		// The mouse and the Use key are the player's own again: that is how a seat is left.
 		Controller.UseLookControls = Before?.UseLookControls ?? true;
 		(runway, bend, banned, down, tapped, pressed, stick) = (null, null, MotionButtons.None, default, default, default, default);
 		StandAt( motion.Position, motion.Facing );
 		FindBody();
+		seated = false;
 		animator?.SetState( "STAND", true );
 	}
+
+	/// <summary>Where the player last had room while noclip or a seat had them.</summary>
+	Vector3? room;
 
 	/// <summary>Back from noclip or a seat: he starts afresh where the player is now.</summary>
 	public override void OnModeBegin()
 	{
 		if ( motion is null || !aside ) return;
 		aside = false;
+		// Noclip can end in the middle of a wall, where nothing would hold him. Then it ended where he flew into it.
+		if ( room is { } last && !world.Fits( Middle ) ) WorldPosition = last;
+		room = null;
 		Controller.UseLookControls = false;
 		StandAt( MotionSpace.Metres( WorldPosition + Vector3.Up * (OldBody.Low - FeetBelow) ), MotionSpace.Axes( Controller.EyeAngles.WithPitch( 0 ).Forward ) );
 		(wanted, lastSpeed, gaining) = (WorldPosition, 0, 0);
-		// Left in mid-air, he has to look like it.
-		if ( State == MoveState.Fall ) animator?.SetState( "FALL", true );
+		LookAhead( Controller.EyeAngles.yaw );
+		// Left in mid-air, he has to look like it; out of a seat he gets up.
+		if ( State == MoveState.Fall || seated ) animator?.SetState( State == MoveState.Fall ? "FALL" : "STAND", true );
+		seated = false;
 	}
 
 	/// <summary>Nothing left of the move he was in; rings and gauges stay.</summary>
@@ -233,32 +256,51 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		Show();
 	}
 
-	/// <summary>While something else has the player, he only turns with them.</summary>
+	/// <summary>While something else has the player, he only turns with them, and sits when they do.</summary>
 	protected override void OnFixedUpdate()
 	{
+		ticked = true;
 		if ( motion is null || !aside ) return;
+		if ( world.Fits( Middle ) ) room = WorldPosition;
+		bool seat = Controller.Mode is Sandbox.Movement.SitMoveMode;
+		// The game has a chair for him, in the room with his collection.
+		if ( seat != seated ) animator?.SetState( seat ? "COLLECTION_SIT_CHAIR_LOOP" : "STAND", true );
+		seated = seat;
 		Up = WorldRotation.Up;
-		Facing = Controller.Mode is Sandbox.Movement.SitMoveMode ? WorldRotation.Forward : Rotation.FromYaw( Controller.EyeAngles.yaw ).Forward;
+		Facing = seat ? WorldRotation.Forward : Rotation.FromYaw( Controller.EyeAngles.yaw ).Forward;
 	}
 
 	public override void PrePhysicsStep()
 	{
-		if ( motion is null ) return;
+		if ( Gone ) return;
 		if ( HoldsTime )
 		{
 			Controller.Body.Velocity = 0;
 			return;
 		}
 		// Something else moved the player (a teleport, a lift out of trouble): he goes on from there.
-		if ( placedOnce && WorldPosition.Distance( wanted ) > 0.5f * He2Space.Scale )
-			motion.Teleport( MotionSpace.Metres( WorldPosition + Vector3.Up * (OldBody.Low - FeetBelow) ), motion.Facing );
+		float moved = placedOnce ? WorldPosition.Distance( wanted ) / He2Space.Scale : 0;
+		if ( moved > 0.5f )
+		{
+			NoticeTurn();
+			motion.Teleport( MotionSpace.Metres( WorldPosition + Vector3.Up * (OldBody.Low - FeetBelow) ), turned is { } way ? MotionSpace.Axes( way.WithPitch( 0 ).Forward ) : motion.Facing );
+			if ( moved > 5 || turned is not null ) LookAhead( turned?.yaw ?? seen.Yaw() );
+		}
+		turned = null;
 
-		Advance( Time.Delta );
+		if ( !Climb( Time.Delta ) ) Advance( Time.Delta );
+		if ( Gone ) return;
 		// Moved by its velocity, the body meets triggers on the way and other machines see it glide.
 		Controller.Body.Velocity = (wanted - WorldPosition) / Time.Delta;
 	}
 
-	/// <summary>Lets him do what the keys say for a time.</summary>
+	/// <summary>
+	/// True once he was taken away, which can happen inside his own step: he is beaten, touches something that kills or changes
+	/// the player, or his attack sets off what does. After that nothing here has a player any more.
+	/// </summary>
+	bool Gone => motion is null || !this.IsValid() || !Controller.IsValid() || !Controller.Body.IsValid();
+
+	/// <summary>Lets him do what the keys say for a time. He may be <see cref="Gone"/> afterwards.</summary>
 	void Advance( float dt )
 	{
 		// All of the time is used at once, in equal steps near the game's sixtieth of a second. Keeping a rest for the next
@@ -272,7 +314,9 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		{
 			motion.Step( ReadInput(), dt / steps );
 			charged |= motion.Boosting && motion.Grounded;
+			Speak( motion.Events );
 			Hear( motion.Events );
+			if ( Gone ) return;
 		}
 		world.Push();
 		var before = Middle;
@@ -284,15 +328,16 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		var middle = MotionSpace.Units( motion.Position ) + Up * FeetBelow;
 		ChooseMode( before, middle );
 		Strike();
+		if ( Gone ) return;
 		PutWeaponsAway();
 		wanted = middle - Vector3.Up * OldBody.Low;
 		Touch( before, middle );
-		Suffer( before, middle );
+		if ( !Gone ) Suffer( before, middle );
 	}
 
 	public override void PostPhysicsStep()
 	{
-		if ( motion is null ) return;
+		if ( Gone ) return;
 		if ( WorldPosition.Distance( wanted ) > 0.05f ) WorldPosition = wanted;
 		placedOnce = true;
 		Controller.Body.Velocity = Speed;

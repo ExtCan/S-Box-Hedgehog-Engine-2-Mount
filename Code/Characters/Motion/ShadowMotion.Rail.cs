@@ -17,7 +17,8 @@ public sealed partial class ShadowMotion
 	/// <summary>How far to the side another rail may be. Estimated.</summary>
 	const float HopNear = 1.5f, HopFar = 8;
 
-	IMotionPath rail, hopRail;
+	/// <summary>The rail he is on, the one he hops over to, and the one he jumped off last.</summary>
+	IMotionPath rail, hopRail, leftRail;
 	float railDistance, railSpeed, railWay = 1, railRest, rideLeft, hopDistance;
 	Vector3 railOffset;
 
@@ -36,7 +37,8 @@ public sealed partial class ShadowMotion
 		if ( State == MoveState.Dead || path is null ) return;
 		if ( isRail )
 		{
-			StartGrind( path, distance, speed );
+			// Whoever puts him on it goes by where he is. Right after a jump off a rail that leads down he is still on its way.
+			if ( railRest <= 0 || path != leftRail ) StartGrind( path, distance, speed );
 			return;
 		}
 		Hold( path, distance );
@@ -124,7 +126,7 @@ public sealed partial class ShadowMotion
 			Grounded = true;
 			groundFlags = GroundFlags.None;
 			Jump( "GRIND_JUMP" );
-			(rail, railRest) = (null, RailRestTime);
+			(leftRail, rail, railRest) = (rail, null, RailRestTime);
 			return;
 		}
 		StartBoost();
@@ -199,6 +201,8 @@ public sealed partial class ShadowMotion
 	public void Launch( in MotionLaunch launch )
 	{
 		if ( State == MoveState.Dead ) return;
+		// It sets people going on the ground: whoever jumps over that place, or off a rail in it, keeps their jump.
+		if ( launch.Grounded && State == MoveState.Jump ) return;
 		rail = null;
 		if ( launch.Grounded && Grounded )
 		{

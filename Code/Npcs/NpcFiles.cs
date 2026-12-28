@@ -75,7 +75,7 @@ static class NpcFiles
 	/// <summary>Puts one of the catalogue into the scene. Its files are read first if nobody has yet.</summary>
 	public static async Task<HedgehogNpc> Spawn( He2Mount mount, Scene scene, string name, Transform place, string settings = null, Action<HedgehogNpc> prepare = null )
 	{
-		if ( mount?.GetByPath( mount.Asset( $"entities/npcs/{name}.prefab" ) ) is not { } loader || await loader.GetOrCreate() is not PrefabFile file ) return null;
+		if ( NpcCatalogue.Find( name ) is not { } kind || mount?.GetByPath( mount.Asset( kind.File ) ) is not { } loader || await loader.GetOrCreate() is not PrefabFile file ) return null;
 		await GameTask.MainThread();
 		if ( !scene.IsValid() || !scene.Active ) return null;
 		using var _ = scene.Push();

@@ -17,8 +17,8 @@ public sealed partial class PlayableCharacter
 		new( MotionButtons.Stomp, "Stomp / Slide", "Duck", "Reload" ),
 		new( MotionButtons.ChaosSpear, "Chaos Spear", "attack2", "attack2" ),
 		new( MotionButtons.ChaosControl, "Chaos Control", "Reload", "Duck" ),
-		new( MotionButtons.StepLeft, "Side Step Left", "SlotPrev", "SlotPrev" ),
-		new( MotionButtons.StepRight, "Side Step Right", "SlotNext", "SlotNext" ),
+		new( MotionButtons.StepLeft, "Left Step", "SlotPrev", "SlotPrev" ),
+		new( MotionButtons.StepRight, "Right Step", "SlotNext", "SlotNext" ),
 		new( MotionButtons.Drift, "Drift", "Walk", "Run" ),
 	];
 
@@ -27,6 +27,15 @@ public sealed partial class PlayableCharacter
 
 	MotionButtons down, tapped, pressed;
 	Vector2 stick;
+	bool ticked;
+
+	/// <summary>
+	/// On a keyboard the step to the side is on the mouse wheel, which can't be held as a shoulder button is: while he runs, every
+	/// notch counts as held for this long.
+	/// </summary>
+	const float Notch = 0.3f;
+	MotionButtons wheel;
+	TimeUntil wheelOver;
 
 	/// <summary>
 	/// Looks at the keys once a frame, before anyone else does, and takes away those he uses: a held weapon must not fire
@@ -35,7 +44,10 @@ public sealed partial class PlayableCharacter
 	internal void SampleInput()
 	{
 		if ( IsProxy || motion is null ) return;
-		(down, pressed, stick) = (MotionButtons.None, MotionButtons.None, default);
+		(down, stick) = (MotionButtons.None, default);
+		// The objects of a stage ask once a tick, and there may be several pictures between two of those.
+		if ( ticked ) pressed = MotionButtons.None;
+		ticked = false;
 		// In a menu.
 		if ( !Controller.UseInputControls ) return;
 		bool pad = Input.UsingController;
@@ -45,11 +57,18 @@ public sealed partial class PlayableCharacter
 		{
 			if ( away ) break;
 			var action = pad ? control.Gamepad : control.Keyboard;
+			// On a gamepad one button both attacks and uses: standing before something that can be used, it is for that.
+			if ( action == "Use" && motion.Grounded && (Controller.Hovered.IsValid() || Controller.Pressed.IsValid()) ) continue;
 			if ( Input.Down( action, false ) ) down |= control.Button;
-			if ( Input.Pressed( action ) ) (tapped, pressed) = (tapped | control.Button, pressed | control.Button);
-			// Looking at something that can be used, the key is for that.
-			if ( action != "Use" || Controller.Hovered is null ) Input.Clear( action );
+			if ( Input.Pressed( action ) )
+			{
+				tapped |= control.Button;
+				pressed |= control.Button;
+				if ( !pad && control.Button is MotionButtons.StepLeft or MotionButtons.StepRight ) (wheel, wheelOver) = (control.Button, Notch);
+			}
+			Input.Clear( action );
 		}
+		if ( !away && !wheelOver && motion.State == MoveState.Run ) down |= wheel;
 		if ( !away ) stick = Input.AnalogMove;
 		if ( Input.Pressed( pad ? LeaveActionGamepad : LeaveAction ) )
 		{
@@ -62,7 +81,7 @@ public sealed partial class PlayableCharacter
 	{
 		var held = (down | tapped) & ~banned;
 		tapped = MotionButtons.None;
-		return new MotionInput { Stick = Aim(), Held = held };
+		return new MotionInput { Stick = Aim(), Held = held, View = MotionSpace.Axes( seen.Forward ) };
 	}
 }
 

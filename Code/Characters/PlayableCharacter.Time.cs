@@ -44,6 +44,7 @@ public sealed partial class PlayableCharacter
 	{
 		if ( !HoldsTime || IsProxy || motion is null ) return;
 		Advance( CameraDelta );
+		if ( Gone ) return;
 		WorldPosition = wanted;
 		if ( Controller.Body.IsValid() ) Controller.Body.Velocity = 0;
 	}

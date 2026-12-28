@@ -58,16 +58,10 @@ public sealed partial class ShadowMotion
 		}
 		Tell( MotionEventKind.Sound, "sd_boost_run" );
 		Tell( MotionEventKind.Effect, "ef_sd_boost01" );
-		if ( State is MoveState.Run ) Tell( MotionEventKind.Action, RunAction );
 		return true;
 	}
 
-	void EndBoost()
-	{
-		if ( !Boosting ) return;
-		Boosting = false;
-		if ( State == MoveState.Run ) Tell( MotionEventKind.Action, RunAction );
-	}
+	void EndBoost() => Boosting = false;
 
 	/// <summary>Sticky ground that doesn't let him boost.</summary>
 	bool OnAmoeba => Grounded && (groundFlags & GroundFlags.Amoeba) != 0;
@@ -148,10 +142,10 @@ public sealed partial class ShadowMotion
 		Tell( MotionEventKind.Sound, "sd_timestop_out" );
 	}
 
-	/// <summary>A hit from somewhere. False if it doesn't count: just hit before, or already beaten.</summary>
+	/// <summary>A hit from somewhere. False if it doesn't count: just hit before, already beaten, or on his way to hit somebody.</summary>
 	public bool Damage( Vector3 from )
 	{
-		if ( Safe || State is MoveState.Damage or MoveState.Dead ) return false;
+		if ( Safe || State is MoveState.Damage or MoveState.Dead or MoveState.Homing ) return false;
 		var away = Unit( Flat( Position - from, WorldUp ), -Facing );
 		bool dead = Rings <= 0;
 		if ( Grounded || Riding ) LeaveGround( Vector3.Zero );

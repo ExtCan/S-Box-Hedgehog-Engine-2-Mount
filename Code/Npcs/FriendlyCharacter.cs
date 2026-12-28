@@ -1,15 +1,38 @@
 using System;
 using System.Collections;
+using HedgehogEngine2.Formats.AnimGraph;
 using Sandbox.Npcs;
 
 namespace HedgehogEngine2;
 
 /// <summary>
-/// Everyone in the game who is no enemy. Stands about, now and then does something, turns to whoever comes near and follows
-/// them with the eyes, is annoyed when run into, and talks when used. How far, how often and in which order is the game's
+/// What a character does while it stands about, talks and is bothered. The names are states of its machine, or clips where
+/// there is no such state; lists take the beginnings of names. As it is here it fits everyone who lives in White Space.
+/// </summary>
+sealed record CharacterManner
+{
+	/// <summary>Passes the time with these.</summary>
+	public string[] Acts { get; init; } = ["idle_act"];
+
+	/// <summary>Talks or listens like this: how it begins, what goes on, how it ends.</summary>
+	public (string Start, string Loop, string End) Speech { get; init; } = ("talk_start", "talk_loop", "talk_end");
+
+	/// <summary>Single gestures that go with a line.</summary>
+	public string[] Gestures { get; init; } = ["talk_act", "talk_hear", "talk_oneshot", "ev_"];
+
+	/// <summary>Someone ran into it or hurt it.</summary>
+	public string Flinch { get; init; } = "act_clash";
+
+	/// <summary>A clip with a speaking mouth, for who has a voice but no state that moves the lips to it.</summary>
+	public string Mouth { get; init; } = "";
+}
+
+/// <summary>
+/// Everyone in the game who is no enemy. Stands about, now and then does something, follows whoever comes near with the eyes
+/// and then with the body, is annoyed when run into, and talks when used. How far, how often and in which order is the game's
 /// (White Space); those the game never lets anyone talk to do what they have clips for.
 /// </summary>
-[Title( "Hedgehog Character" ), Category( "Hedgehog Engine 2" ), Icon( "emoji_people" )]
+[Title( "Friendly Character" ), Category( "Hedgehog Engine 2" ), Icon( "emoji_people" )]
 public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 {
 	/// <summary>Metres from the game's code: looks at someone, can be talked to, notices being run into.</summary>
@@ -18,18 +41,32 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 	/// <summary>Seconds between two idle acts: the values of every placement.</summary>
 	const float ActFrom = 30, ActTo = 60;
 
-	/// <summary>Metres per second from which someone doesn't just walk past.</summary>
-	const float ClashSpeed = 6;
+	/// <summary>Metres per second from which someone runs into it: a player of the sandbox walks at 7 and runs at 12.</summary>
+	const float ClashSpeed = 9;
+
+	/// <summary>Degrees the head alone follows someone before the body turns after it.</summary>
+	const float HeadOnly = 50;
+
+	/// <summary>Seconds one motion takes to become the next where the state machine names no way between them.</summary>
+	const float Blend = 0.25f;
+
+	/// <summary>Who has no clip for turning walks round: metres per second, as fast as the feet go in "walk_loop", and degrees per second.</summary>
+	const float WalkSpeed = 0.8f, WalkTurn = 130;
 
 	public override string Faction => Factions.Citizen;
 
 	[Sync] GameObject Watched { get; set; }
 	[Sync] bool Talking { get; set; }
 	string Idle => Info.Idle;
+	CharacterManner Manner => Info.Manner;
 
-	List<string> acts, words, faces;
+	List<string> acts, gestures, faces;
 	TimeUntil nextAct, nextBlink, nextClash, nextLook;
+	TimeSince aside;
 	GameObject partner;
+
+	/// <summary>Where it walks in this frame, units per second.</summary>
+	Vector3 walk;
 
 	protected override void OnStart()
 	{
@@ -45,19 +82,29 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		base.OnDestroy();
 	}
 
-	/// <summary>States that start with one of these.</summary>
-	List<string> StatesLike( params string[] starts ) =>
-		Motion.Player?.Machine is { } machine ? [.. machine.States.Select( s => s.Name ).Where( s => starts.Any( t => s.StartsWith( t, StringComparison.OrdinalIgnoreCase ) || s.Contains( "@" + t, StringComparison.OrdinalIgnoreCase ) ) )] : [];
-
 	protected override void Think()
 	{
+		walk = Vector3.Zero;
 		LookForSomeone();
-		if ( nextBlink && Motion.IsValid() && Motion.Ready )
+		if ( Motion.IsValid() && Motion.Ready )
 		{
-			nextBlink = Game.Random.Float( 2, 6 );
-			if ( Has( "blink" ) ) Motion.SetState( "blink", true );
+			if ( acts is null ) Learn();
+			Blink();
+			Lips();
+			LookAside();
 		}
 		base.Think();
+		// It falls when the ground under it goes away, whatever it is doing.
+		if ( Mover is not null && !Carried ) Mover.Move( walk );
+	}
+
+	/// <summary>In somebody's grip it just hangs, and begins anew when it is let go.</summary>
+	protected override void OnCarryStarted( GameObject carrier )
+	{
+		base.OnCarryStarted( carrier );
+		EndTalk();
+		Routine.Start( null );
+		if ( Motion.IsValid() && Motion.Ready ) Go( Idle );
 	}
 
 	/// <summary>The nearest player, and whether they are running into it.</summary>
@@ -86,6 +133,140 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		}
 	}
 
+	// ---------------------------------------------------------------- moving
+
+	/// <summary>The states whose names begin like this, with or without a character's name before it, or the clip of just this name.</summary>
+	List<string> Called( params string[] starts )
+	{
+		var states = Motion.Player.Machine?.States.Select( s => s.Name ).ToList() ?? [];
+		return [.. starts.SelectMany( t => states.Where( s => s.StartsWith( t, StringComparison.OrdinalIgnoreCase ) || s.Contains( "@" + t, StringComparison.OrdinalIgnoreCase ) )
+			.DefaultIfEmpty( Motion.HasClip( t ) ? t : null ) ).Where( n => n is not null )];
+	}
+
+	/// <summary>What there is to choose from.</summary>
+	void Learn()
+	{
+		acts = Called( Manner.Acts );
+		gestures = Called( Manner.Gestures );
+		gestures.RemoveAll( g => g.EndsWith( "_loop" ) || g.EndsWith( "_end" ) );
+		faces = Called( "face_" );
+	}
+
+	bool Can( string name ) => !string.IsNullOrEmpty( name ) && (Has( name ) || Motion.HasClip( name ));
+
+	/// <summary>
+	/// Goes over to a state or clip. The machine lists the ways between its states; where it lists none, one pose would jump to
+	/// the next, so those get a short blend. So do ways that wait for a loop to come round when that would take long: hands
+	/// would go on talking for seconds after the voice.
+	/// </summary>
+	void Go( string name, bool again = false, float blend = Blend )
+	{
+		if ( !again && Motion.State == name ) return;
+		var machine = Motion.Player.Machine;
+		if ( machine?.FindState( name ) is { } state )
+		{
+			int from = machine.StateIndex( Motion.Player.PlayingOf() );
+			bool listed = machine.HasExplicitTransition( from, state.Index );
+			if ( listed && machine.FindTransition( from, state.Index ).Type is AsmTransitionType.WaitFrom or AsmTransitionType.WaitFromHoldTo ) listed = Left() < 0.5f;
+			Motion.SetState( name, again, listed ? -1 : blend );
+		}
+		else if ( Motion.HasClip( name ) ) Motion.Play( name, name.Contains( "loop" ), blend, restart: again );
+	}
+
+	/// <summary>Seconds until what plays has come to its end or round once more.</summary>
+	float Left() => (1 - Motion.Progress % 1) * Motion.Player.LengthOf();
+
+	/// <summary>Does something once, also when it could go on for ever, and waits for its end.</summary>
+	IEnumerator Once( string name, float blend = Blend )
+	{
+		if ( !Can( name ) ) yield break;
+		Go( name, true, blend );
+		yield return null;
+		// The limit is for what never begins.
+		for ( float t = 0; t < 20 && Motion.State == name && !Motion.Finished && !(Motion.Player.PlayingOf() == name && Motion.Progress >= 1); t += Time.Delta ) yield return null;
+	}
+
+	/// <summary>
+	/// One gesture. Some come in three parts, of which the first leads into the second by itself. The second would drop into
+	/// standing from there: the third has to be asked for in time.
+	/// </summary>
+	IEnumerator Gesture( string name )
+	{
+		yield return Once( name );
+		if ( !name.EndsWith( "_start" ) ) yield break;
+		string loop = name[..^5] + "loop";
+		while ( Motion.State == loop && (Motion.Player.PlayingOf() != loop || Left() > 0.15f) ) yield return null;
+		yield return Once( name[..^5] + "end" );
+	}
+
+	protected override IEnumerator Live()
+	{
+		aside = 0;
+		while ( true )
+		{
+			if ( partner.IsValid() ) yield return Talk();
+			Go( Idle );
+			if ( !Watched.IsValid() || MathF.Abs( Off( Watched ) ) < HeadOnly ) aside = 0;
+			if ( aside > 0.4f ) yield return TurnRound( Watched );
+			else if ( nextAct && acts.Count > 0 && !Watched.IsValid() )
+			{
+				nextAct = Game.Random.Float( ActFrom, ActTo );
+				yield return Once( Game.Random.FromList( acts ) );
+			}
+			else yield return null;
+		}
+	}
+
+	bool Turning => Motion.State is "turn" or "walk_loop";
+
+	/// <summary>Degrees it would have to turn to face someone, to its left when above zero.</summary>
+	float Off( GameObject who ) => TurnTo( who.WorldPosition - WorldPosition, 0 );
+
+	IEnumerator TurnRound( GameObject to )
+	{
+		float off = Off( to );
+		if ( Has( "turn" ) )
+		{
+			// Half a turn to the right at -1 and to the left at +1; the clips for less lie between.
+			Motion.Set( "Turn_LR", Math.Clamp( off / 180, -1, 1 ) );
+			// The clips begin at rest and looking straight ahead; from anything else it takes a moment to get there.
+			Motion.SetState( "turn", true, Motion.State == Idle && MathF.Abs( look ) < 0.15f ? -1 : Blend );
+			yield return null;
+			float turned = 0;
+			for ( float t = 0; t < 8 && Motion.State == "turn" && !Motion.Finished; t += Time.Delta )
+			{
+				// The clip tells how far the feet have carried it round.
+				float step = Motion.RootMotion.Rotation.Yaw();
+				WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() + step );
+				turned += step;
+				yield return null;
+			}
+			// Cubot's clips turn him in the hips instead: he faces the new way, but what he stands on doesn't, until now.
+			if ( Motion.Finished && MathF.Abs( turned ) < 5 && MathF.Abs( off ) > 10 )
+			{
+				WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() + off );
+				Network.ClearInterpolation();
+				Motion.SetState( Idle, false, 0 );
+			}
+			yield break;
+		}
+
+		float pace = 0;
+		Motion.Play( "walk_loop", true, 0.2f );
+		for ( float t = 0; t < 3 && to.IsValid() && MathF.Abs( Off( to ) ) > 4; t += Time.Delta )
+		{
+			// Not before the feet move.
+			if ( Motion.Player.PlayingOf() == "walk_loop" ) pace = MathF.Min( 1, pace + Time.Delta * 5 );
+			var (left, right, yaw) = (Motion.Bone( "Foot_L" ).Position, Motion.Bone( "Foot_R" ).Position, WorldRotation.Yaw());
+			TurnTo( to.WorldPosition - WorldPosition, WalkTurn * pace );
+			// Round the foot it stands on, which is the lower one, or that would slide.
+			var foot = left.z < right.z ? left : right;
+			var round = foot + Rotation.FromYaw( WorldRotation.Yaw() - yaw ) * (WorldPosition - foot) - WorldPosition;
+			walk = WorldRotation.Forward * WalkSpeed * M * pace + round.WithZ( 0 ) / MathF.Max( Time.Delta, 0.001f );
+			yield return null;
+		}
+	}
+
 	void Clash()
 	{
 		EndTalk();
@@ -95,67 +276,49 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 	IEnumerator Annoyed()
 	{
 		Face( "anger", "surprise" );
-		if ( Has( "act_clash" ) ) yield return PlayOut( "act_clash", 6 );
+		if ( Can( Manner.Flinch ) ) yield return Once( Manner.Flinch, 0.1f );
 		else yield return Wait( 1 );
 		Face( "normal" );
 	}
 
-	protected override IEnumerator Live()
-	{
-		if ( acts is null )
-		{
-			acts = StatesLike( Info.IdleActs );
-			words = StatesLike( "talk_act", "talk_hear01", "ev_act", "ev_happy", "ev_ok", "ev_no", "ev_sad", "ev_surprise", "ev_yes" );
-			words.RemoveAll( w => w.EndsWith( "_end" ) || w.EndsWith( "_loop" ) || w.Contains( "_start" ) );
-			faces = StatesLike( "face_" );
-		}
-		while ( true )
-		{
-			Rest();
-			if ( Watched.IsValid() )
-			{
-				float off = TurnTo( Watched.WorldPosition - WorldPosition, 0 );
-				if ( MathF.Abs( off ) > 50 ) yield return TurnRound( off );
-			}
-			if ( nextAct && acts.Count > 0 && !Watched.IsValid() )
-			{
-				nextAct = Game.Random.Float( ActFrom, ActTo );
-				yield return PlayOut( Game.Random.FromList( acts ), 15 );
-				continue;
-			}
-			Settle();
-			yield return null;
-		}
-	}
-
-	void Rest()
-	{
-		if ( Has( Idle ) ) Show( Idle );
-		else if ( Motion.State != Idle && Motion.ClipNames.Any( c => c.EndsWith( Idle ) ) ) Motion.Play( Idle );
-	}
-
-	/// <summary>Falls when the ground under it goes away.</summary>
-	void Settle() => Mover.Move( 0 );
-
-	/// <summary>The clip turns the body, so the object follows at the speed it does that.</summary>
-	IEnumerator TurnRound( float off )
-	{
-		if ( Has( "turn" ) )
-		{
-			// -1 is a half turn to one side, +1 to the other; five clips lie between.
-			Motion.Set( "Turn_LR", Math.Clamp( -off / 180, -1, 1 ) );
-			Motion.SetState( "turn", true );
-			yield return null;
-		}
-		float speed = MathF.Max( MathF.Abs( off ) / 0.8f, 90 );
-		for ( float t = 0; t < 1.5f && Watched.IsValid() && MathF.Abs( TurnTo( Watched.WorldPosition - WorldPosition, speed ) ) > 2; t += Time.Delta ) yield return null;
-		Motion.SetState( Idle, false, 0.3f );
-	}
+	// ---------------------------------------------------------------- the face
 
 	void Face( params string[] kinds )
 	{
-		var fitting = faces?.Where( f => kinds.Any( f.Contains ) ).ToList();
-		if ( fitting is { Count: > 0 } ) Motion.SetState( Game.Random.FromList( fitting ), true );
+		var fitting = faces.Where( f => kinds.Any( f.Contains ) ).ToList();
+		if ( fitting.Count > 0 ) Motion.SetState( Game.Random.FromList( fitting ), true );
+	}
+
+	/// <summary>The eyes close for a moment. The layer is let go again, or it would hold the lids against everything else.</summary>
+	void Blink()
+	{
+		if ( Motion.Player.Machine?.FindState( "blink" ) is not { } blink ) return;
+		int layer = blink.DefaultLayerIndex;
+		if ( Motion.StateOf( layer ) == "blink" )
+		{
+			if ( Motion.Player.IsFinished( layer ) ) Motion.Stop( layer, 0 );
+		}
+		else if ( nextBlink )
+		{
+			nextBlink = Game.Random.Float( 2, 6 );
+			Motion.SetState( "blink" );
+		}
+	}
+
+	/// <summary>The lips move for as long as the voice is heard.</summary>
+	void Lips()
+	{
+		bool heard = voice is { IsValid: true, Started: true };
+		if ( Motion.Player.Machine?.FindState( "lipsync" ) is not { } lips )
+		{
+			var wanted = heard ? Manner.Mouth : "";
+			if ( Motion.Mouth != wanted ) Motion.Mouth = wanted;
+			return;
+		}
+		int layer = lips.DefaultLayerIndex;
+		bool moves = Motion.StateOf( layer ) == "lipsync";
+		if ( heard && !moves ) Motion.SetState( "lipsync" );
+		else if ( moves && !heard ) Motion.Stop( layer );
 	}
 
 	// ---------------------------------------------------------------- talking
@@ -184,9 +347,9 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 	}
 
 	bool IPressable.CanPress( IPressable.Event e ) => !Dying && !Talking && CanTalk && e.Source.IsValid() && e.Source.WorldPosition.Distance( WorldPosition ) < TalkReach * M + Size.x;
-	bool CanTalk => Info.Voice is not null || Has( "talk_oneshot" ) || Has( "talk_loop" );
+	bool CanTalk => Motion.IsValid() && Motion.Ready && (Info.Voice is not null || Can( Manner.Speech.Loop ));
 
-	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) => CanTalk && !Talking ? new IPressable.Tooltip( "Talk", "chat", DisplayName ) : null;
+	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) => CanTalk && !Talking ? new IPressable.Tooltip( "Listen", "chat", DisplayName ) : null;
 
 	bool IPressable.Press( IPressable.Event e )
 	{
@@ -200,48 +363,63 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		if ( Talking || Dying || !who.IsValid() ) return;
 		partner = who;
 		Talking = true;
-		Routine.Start( Talk() );
+		// A turn is finished first, since it is for whoever asks as a rule. Everything else can wait.
+		if ( !Turning ) Routine.Start( Live() );
 	}
 
+	/// <summary>
+	/// Two lines each time. The first is talked in the ordinary way, the second comes with a gesture, if there are any; where
+	/// a line is longer than its gesture, the rest is talked. Who has no voice listens and answers with a gesture.
+	/// </summary>
 	IEnumerator Talk()
 	{
 		var said = Lines();
-		float off = TurnTo( partner.WorldPosition - WorldPosition, 0 );
-		if ( MathF.Abs( off ) > 20 ) { Watched = partner; yield return TurnRound( off ); }
-		yield return PlayOut( "talk_start", 3 );
-		Show( Has( "talk_loop" ) ? "talk_loop" : Idle );
+		var (start, loop, end) = Manner.Speech;
+		bool going = false;
+		if ( MathF.Abs( Off( partner ) ) > 20 ) yield return TurnRound( partner );
 
-		// Two lines each time, with a gesture and a face for every one.
-		for ( int i = 0; i < 2 && partner.IsValid(); i++ )
+		for ( int i = 0; i < 2 && partner.IsValid() && partner.WorldPosition.Distance( WorldPosition ) < (TalkReach + 2) * M; i++ )
 		{
-			if ( partner.WorldPosition.Distance( WorldPosition ) > (TalkReach + 2) * M ) break;
-			Face( "smile", "surprise", "sad", "normal", "anger" );
-			var gesture = words.Count > 0 && Game.Random.Float( 1 ) < 0.7f ? Game.Random.FromList( words ) : Has( "talk_oneshot" ) ? "talk_oneshot" : null;
-			gesture = gesture is not null && !Has( gesture ) ? null : gesture;
-			if ( gesture is null && !Has( "talk_loop" ) ) gesture = words.FirstOrDefault() ?? StatesLike( "talk_oneshot" ).FirstOrDefault();
-			if ( gesture is not null ) Motion.SetState( gesture, true );
-			if ( Has( "lipsync" ) ) Motion.SetState( "lipsync", true );
-			float seconds = 2.5f;
-			if ( said.Count > 0 ) Speak( said[spoken++ % said.Count] );
-			for ( float t = 0; t < 20 && (t < 1 || voice is { IsValid: true } || said.Count == 0 && t < seconds || Application.IsHeadless && t < seconds); t += Time.Delta )
+			bool gestured = gestures.Count > 0 && (i > 0 || !Can( loop ));
+			if ( gestured && going )
 			{
-				if ( gesture is not null && Motion.Finished ) { Show( Has( "talk_loop" ) ? "talk_loop" : Idle ); gesture = null; }
-				yield return null;
+				// Gestures begin where the talking ends.
+				yield return Once( end );
+				going = false;
 			}
-			Motion.Stop( LipLayer );
+			Face( "smile", "normal" );
+			if ( said.Count > 0 )
+			{
+				Speak( said[spoken++ % said.Count] );
+				// The first sound of a voice has to be read.
+				for ( float t = 0; t < 1.5f && voice is { IsValid: true, Started: false }; t += Time.Delta ) yield return null;
+			}
+			if ( gestured )
+			{
+				yield return Gesture( Game.Random.FromList( gestures ) );
+				Go( Idle );
+			}
+			// Without a voice, or where nobody hears it, a line takes as long as a short one.
+			float least = said.Count > 0 && !Application.IsHeadless ? 0 : gestured ? 0.5f : 2.5f;
+			if ( !going && Can( loop ) && (Speaks || !gestured) )
+			{
+				if ( Can( start ) ) yield return Once( start );
+				Go( loop );
+				going = true;
+			}
+			for ( float t = 0; t < 20 && (Speaks || t < least); t += Time.Delta ) yield return null;
 			yield return Wait( 0.3f );
 		}
+		if ( going ) yield return Once( end );
 		Face( "normal" );
-		yield return PlayOut( "talk_end", 3 );
 		EndTalk();
 	}
 
-	int LipLayer => Motion.Player?.Machine?.FindState( "lipsync" )?.DefaultLayerIndex ?? 4;
+	bool Speaks => voice is { IsValid: true };
 
 	void EndTalk()
 	{
 		Hush();
-		if ( Talking && Has( "lipsync" ) ) Motion.Stop( LipLayer );
 		Talking = false;
 		partner = null;
 	}
@@ -262,29 +440,52 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 	Vector2 turned;
 	(int Bone, float Part, int[] Under)[] spine;
 
-	/// <summary>Where to look in the space of the model, worked out on the main thread: <see cref="TurnHead"/> runs on any.</summary>
+	/// <summary>Where the head points in the clip and where it should: to the left and down, degrees. Straight ahead is zero.</summary>
+	Vector2 faced, wanted;
+
+	/// <summary>The way ahead as the head bone sees it.</summary>
+	Vector3 front;
+
+	/// <summary>The eyes it looks at, and whether its own clip leaves looking to us: found on the main thread, since <see cref="TurnHead"/> runs on any.</summary>
 	Vector3? gaze;
+	bool free;
+
+	/// <summary>-1 to 1: how far the idle loop has it look to its right or left. White Space's characters have clips for that.</summary>
+	float look;
 
 	protected override void OnPreRender()
 	{
 		base.OnPreRender();
 		gaze = null;
 		if ( Dying || !Watched.IsValid() || !Motion.IsValid() ) return;
-		var eyes = Watched.GetComponent<PlayerController>() is { } player ? player.WorldPosition + Vector3.Up * player.BodyHeight * 0.9f : Watched.WorldPosition;
-		gaze = Motion.WorldTransform.PointToLocal( eyes );
+		gaze = Watched.GetComponent<PlayerController>() is { } player ? player.WorldPosition + Vector3.Up * player.BodyHeight * 0.9f : Watched.WorldPosition;
+		free = Motion.State == Idle || Turning;
+	}
+
+	void LookAside()
+	{
+		if ( Motion.Player.Machine?.VariableIndex( "Idle_Loop_LR" ) is not >= 0 ) return;
+		// Everyone's clips reach differently far, so it goes on until the head points there.
+		if ( Motion.State == Idle && gaze is not null ) look = Math.Clamp( look + Math.Clamp( (wanted.x - faced.x) * 0.05f, -2.5f, 2.5f ) * Time.Delta, -1, 1 );
+		else look = look.Approach( 0, Time.Delta * 2 );
+		Motion.Set( "Idle_Loop_LR", look );
 	}
 
 	void TurnHead( HedgehogAnimator motion, Transform[] pose )
 	{
-		if ( Info.Skeleton != "" ) KeepShape( motion.Renderer.Model, pose );
 		spine ??= Spine( motion.Renderer.Model );
 		if ( spine.Length == 0 ) return;
+		var head = pose[spine[^1].Bone];
+		if ( front == default ) front = motion.Renderer.Model.GetBoneTransform( spine[^1].Bone ).Rotation.Inverse * Vector3.Forward;
+		faced = Way( head.Rotation * front );
+		wanted = Vector2.Zero;
 		var wish = Vector2.Zero;
-		if ( gaze is { } at )
+		// Behind it: straight on until the body has turned.
+		if ( gaze is { } eyes && Way( motion.Renderer.WorldTransform.PointToLocal( eyes ) - head.Position ) is { x: > -110 and < 110 } way )
 		{
-			var way = Rotation.LookAt( at - pose[spine[^1].Bone].Position ).Angles();
-			// Behind it: straight on until the body has turned.
-			if ( MathF.Abs( way.yaw ) < 110 ) wish = new Vector2( Math.Clamp( way.yaw, -65, 65 ), Math.Clamp( way.pitch, -35, 30 ) );
+			wanted = new Vector2( Math.Clamp( way.x, -65, 65 ), Math.Clamp( way.y, -35, 30 ) );
+			// While it only stands it looks exactly there. A gesture goes on moving the head on top of that.
+			wish = free ? wanted - faced : wanted;
 		}
 		turned = Vector2.Lerp( turned, wish, MathF.Min( 1, Time.Delta * 5 ) );
 		if ( turned.Length < 0.2f ) return;
@@ -296,14 +497,11 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		}
 	}
 
-	/// <summary>Motions of someone else bring their arms and legs along too: only the turns are wanted, on bones of its own length.</summary>
-	void KeepShape( Model model, Transform[] pose )
+	static Vector2 Way( Vector3 direction )
 	{
-		own ??= [.. model.Bones.AllBones.OrderBy( b => b.Index ).Select( b => (b.Parent?.Index ?? -1, b.Parent is null ? Vector3.Zero : model.GetBoneTransform( b.Parent.Index ).PointToLocal( model.GetBoneTransform( b.Index ).Position ), b.Parent?.Parent?.Parent is not null) )];
-		for ( int i = 0; i < pose.Length && i < own.Length; i++ )
-			if ( own[i].Keep && own[i].Parent < i ) pose[i] = pose[i].WithPosition( pose[own[i].Parent].PointToWorld( own[i].Place ) );
+		var angles = Rotation.LookAt( direction ).Angles();
+		return new Vector2( angles.yaw, angles.pitch );
 	}
-	(int Parent, Vector3 Place, bool Keep)[] own;
 
 	static (int, float, int[])[] Spine( Model model )
 	{

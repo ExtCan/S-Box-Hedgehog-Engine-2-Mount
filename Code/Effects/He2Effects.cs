@@ -14,6 +14,7 @@ public static class He2Effects
 	public static HedgehogEffect Play( He2Mount host, PacArchive near, string name, Transform at, Color? tint = null )
 	{
 		var effect = Make( host, near, name, tint );
+		effect.EndsItself = true;
 		effect.WorldTransform = at;
 		effect.GameObject.Enabled = true;
 		return effect;
@@ -45,20 +46,24 @@ public static class He2Effects
 
 	/// <summary>
 	/// Plays what an entry of an <c>.effdb</c> asks for: the effect a clip's trigger starts, on the bone and with the offset it
-	/// names. <paramref name="near"/> is the archive the .effdb lies in.
+	/// names. <paramref name="near"/> is the archive the .effdb lies in, <paramref name="name"/> an effect to play in its place.
 	/// </summary>
-	public static HedgehogEffect Play( SkinnedModelRenderer body, He2Mount host, PacArchive near, EffdbEmitter entry )
+	public static HedgehogEffect Play( SkinnedModelRenderer body, He2Mount host, PacArchive near, EffdbEmitter entry, string name = null )
 	{
-		var offset = new Transform(
-			entry.UsePosition ? He2Space.Position( entry.Position ) : Vector3.Zero,
-			entry.UseRotation ? He2Space.Rotation( entry.Rotation ) : Rotation.Identity,
-			entry.UseScale ? He2Space.ScaleFactors( entry.Scale ) : Vector3.One );
-		float follow = !entry.AttachToBone ? 0 : entry.TransType == EffdbTransType.NodeAndFrame ? entry.AttachFrames / 60f : -1;
-		var effect = PlayOnBone( body, entry.BoneName, host, near, entry.EffectName, offset, follow );
+		var effect = PlayOnBone( body, entry.BoneName, host, near, name ?? entry.EffectName, OffsetOf( entry ), FollowOf( entry ) );
 		effect.IgnoreBoneScale = entry.DisableBoneScale;
 		effect.IgnoreBoneRotation = entry.TransType == EffdbTransType.NodePosition;
 		return effect;
 	}
+
+	/// <summary>Where on its bone an entry wants its effect.</summary>
+	internal static Transform OffsetOf( EffdbEmitter entry ) => new(
+		entry.UsePosition ? He2Space.Position( entry.Position ) : Vector3.Zero,
+		entry.UseRotation ? He2Space.Rotation( entry.Rotation ) : Rotation.Identity,
+		entry.UseScale ? He2Space.ScaleFactors( entry.Scale ) : Vector3.One );
+
+	/// <summary>How long the effect of an entry stays on its bone: a number of frames, or for good when there is none.</summary>
+	internal static float FollowOf( EffdbEmitter entry ) => !entry.AttachToBone ? 0 : entry.AttachFrames > 0 ? entry.AttachFrames / 60f : -1;
 
 	/// <summary>Reads effects ahead, so that they start without a delay. Main thread; can be awaited.</summary>
 	public static Task Preload( He2Mount host, PacArchive near, params string[] names ) =>

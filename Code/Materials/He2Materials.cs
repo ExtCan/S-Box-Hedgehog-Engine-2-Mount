@@ -89,7 +89,14 @@ sealed class He2MaterialLoader( PacEntry entry, MeshRenderSlot slot ) : Resource
 		var loaded = await GameTask.WhenAll( pictures.Select( p => host.FindTexture( entry.Archive, p.Value )?.GetOrCreate() ?? GameTask.FromResult<object>( null ) ) );
 
 		var material = Material.Create( Path, "shaders/hedgehog2.shader", false );
-		foreach ( var (feature, value) in look.Features ) material.SetFeature( feature, value );
+		foreach ( var (feature, value) in look.Features )
+		{
+			// After the game was mounted anew, a copy somebody still draws with (a character's eyes) can keep the last material of this
+			// name alive in the engine, and Create hands that one out again. Setting a feature to what it already reads does nothing,
+			// and the renderer would never hear of it: eyes turned black. So it is moved away from there first.
+			if ( value != 0 && material.GetFeature( feature ) == value ) material.SetFeature( feature, 0 );
+			material.SetFeature( feature, value );
+		}
 		foreach ( var (field, value) in look.Values ) material.Set( field, value );
 		foreach ( var (field, texture) in He2Textures.Neutral ) material.Set( field, texture );
 		material.Set( "Normal3", material.GetTexture( "Normal2" ) );

@@ -22,13 +22,57 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 	{
 		// In noclip or a seat the player's own camera is the right one.
 		if ( IsProxy || motion is null || aside || camera != Scene.Camera || !Controller.UseCameraControls ) return;
+		NoticeTurn();
 		if ( !StageCameras.Apply( GameObject, camera, ref view ) ) return;
-		seen = view.Rotation;
+		(seen, afresh) = (view.Rotation, false);
 		// What the player aims at is in the middle of the picture.
 		Controller.EyeAngles = seen.Angles().WithRoll( 0 );
 	}
 
-	CameraPlayer ICameraCharacter.CameraState => StageCameras.Describe( Middle, Speed, shownUp, Facing ) with
+	/// <summary>
+	/// A wall behind the eye can push it into him, and the picture would show him from the inside. Closer than this he isn't
+	/// drawn in it, units: the engine does the same with its own player.
+	/// </summary>
+	const float Inside = 20;
+
+	void ICameraModifier.PostCameraSetup( CameraComponent camera, in Sandbox.CameraView view )
+	{
+		if ( IsProxy || camera != Scene.Camera ) return;
+		bool inside = MathF.Min( view.Position.Distance( Middle ), view.Position.Distance( Middle + Up * 0.35f * He2Space.Scale ) ) < Inside;
+		Hide( animator );
+		Hide( rolling );
+
+		// Only in this picture: the player's camera leaves out what carries this tag, others show it.
+		void Hide( HedgehogAnimator part )
+		{
+			if ( part.IsValid() && part.Renderer.IsValid() && part.Renderer.SceneObject is { } drawn && drawn.IsValid() ) drawn.Tags.Set( "viewer", inside );
+		}
+	}
+
+	/// <summary>Where somebody else has turned the player's view since his last step.</summary>
+	Angles? turned;
+
+	/// <summary>Whoever sends him elsewhere may turn his view too, as a teleporter does. Otherwise it is as the picture left it.</summary>
+	void NoticeTurn()
+	{
+		if ( MathF.Abs( MathX.DeltaDegrees( Controller.EyeAngles.yaw, seen.Yaw() ) ) > 1 ) turned = Controller.EyeAngles;
+	}
+
+	/// <summary>The picture is yet to start afresh, the way <see cref="seen"/> says.</summary>
+	bool afresh;
+
+	/// <summary>
+	/// Starts the picture afresh, looking that way. Kept from another place, or from before noclip, it would look just anywhere.
+	/// His next step can come before the next picture: the stick goes by the new one at once, or he would set off by the old.
+	/// </summary>
+	void LookAhead( float yaw )
+	{
+		StageCameras.Director( GameObject )?.Cut();
+		(seen, afresh) = (Rotation.FromYaw( yaw ), true);
+		Controller.EyeAngles = new Angles( 0, yaw, 0 );
+	}
+
+	CameraPlayer ICameraCharacter.CameraState => (climbing ? StageCameras.Describe( Middle, default, Vector3.Up, -Up ) : StageCameras.Describe( Middle, Speed, shownUp, afresh ? seen.Forward : Facing )) with
 	{
 		Mode = mode switch { ShadowRules.Side => CameraMode.SideView, ShadowRules.Boss => CameraMode.Boss, ShadowRules.WhiteSpace => CameraMode.WhiteSpace, _ => CameraMode.ForwardView },
 		State = State is MoveState.WallRun or MoveState.WallCling ? CameraState.Wall : motion is { Grounded: true } && (motion.Ground & GroundFlags.Loop) != 0 && Up.z < 0.7f ? CameraState.Loop : CameraState.Normal,

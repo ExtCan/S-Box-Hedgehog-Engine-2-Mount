@@ -15,7 +15,7 @@ public abstract partial class He2Mount
 			if ( Library.Get( kind.Archive )?.Find( kind.Model, "model" ) is null ) continue;
 			var loader = new NpcPrefabLoader( kind );
 			loader.Tags.Add( "npc" );
-			context.Add( ResourceType.PrefabFile, $"entities/npcs/{kind.Name}.prefab", loader );
+			context.Add( ResourceType.PrefabFile, kind.File, loader );
 		}
 	}
 
@@ -27,6 +27,75 @@ public abstract partial class He2Mount
 	}
 }
 
+/// <summary>
+/// How a prefab looks in the spawn menu. The engine takes the picture once, of the prefab as it was built, before any animator
+/// can have read its files, and keeps it for good; a different camera makes it take a new one.
+/// </summary>
+static class MenuPicture
+{
+	/// <summary>How far the engine's picture camera sees, in units, and the picture's size for one that would just fit.</summary>
+	const float Sight = 10000, Room = 1.1f;
+
+	/// <summary>
+	/// Has it stand as it does when nothing happens, seen from the front and a little to the side. Call it when the prefab is
+	/// complete. The clip also shows for the moment between spawning and the animator's first pose.
+	/// </summary>
+	public static void Arrange( GameObject root, SkinnedModelRenderer renderer, RestingPose rest = null )
+	{
+		renderer.Sequence.Name = rest?.Clip ?? renderer.Model.AnimationNames.FirstOrDefault();
+		var boxes = new List<BBox>();
+		foreach ( var part in root.GetComponentsInChildren<ModelRenderer>( true ) )
+			if ( part == renderer && rest is not null ) boxes.AddRange( Posed( part.Model, rest ) );
+			else boxes.Add( part.Model.RenderBounds.Transform( part.WorldTransform ) );
+		Frame( root, Rotation.From( 12, 210, 0 ), boxes );
+	}
+
+	/// <summary>
+	/// The same for a thing, from where the engine would look at it. Left alone, it would leave room for what nobody sees, such as
+	/// how high a fan blows. <paramref name="part"/> is the child to show of a thing so long and thin that all of it is only a line.
+	/// </summary>
+	public static void Arrange( GameObject root, string part )
+	{
+		var boxes = new List<BBox>();
+		foreach ( var at in root.Children.Where( c => c.Enabled && (part is null || c.Name == part) ).Prepend( root ) )
+			if ( (at.GetComponent<ModelRenderer>( true )?.Model ?? at.GetComponent<ShapedModel>( true )?.Ready) is { } model )
+				boxes.Add( model.RenderBounds.Transform( at.WorldTransform ) );
+		if ( boxes.Count > 0 ) Frame( root, Rotation.From( 20, 225, 0 ), boxes );
+	}
+
+	static void Frame( GameObject root, Rotation view, List<BBox> boxes )
+	{
+		// As the camera sees them: x is away from it.
+		var seen = BBox.FromPoints( boxes.SelectMany( b => b.Corners ).Select( c => view.Inverse * c ) );
+		float half = MathF.Max( seen.Size.y, seen.Size.z ) / 2 * Room;
+		// A long lens looks best, but the largest would be out of sight from as far off as that takes.
+		float lens = MathF.Max( MathF.Tan( 10f.DegreeToRadian() ), half / (Sight - seen.Size.x) );
+		var camera = new GameObject( root, false, "menu picture" ).AddComponent<ThumbnailCamera>();
+		camera.FieldOfView = 2 * MathF.Atan( lens ).RadianToDegree();
+		(camera.WorldPosition, camera.WorldRotation) = (view * new Vector3( seen.Mins.x - half / lens, seen.Center.y, seen.Center.z ), view);
+	}
+
+	/// <summary>
+	/// Boxes around a model's parts in a pose. The model's own box is no use, there the arms are spread; but what lies outside
+	/// the bones and hit shapes there does so in any pose.
+	/// </summary>
+	static IEnumerable<BBox> Posed( Model model, RestingPose rest )
+	{
+		List<BBox> Parts( Func<string, Transform?> at )
+		{
+			var parts = new List<BBox>();
+			foreach ( var bone in model.Bones.AllBones ) if ( at( bone.Name ) is { } place ) parts.Add( new BBox( place.Position, place.Position ) );
+			foreach ( var hit in model.HitboxSet.All )
+				if ( hit.Shape is Capsule c && at( hit.Bone.Name ) is { } place ) parts.Add( BBox.FromPoints( [place.PointToWorld( c.CenterA ), place.PointToWorld( c.CenterB )], c.Radius * 2 ) );
+				else if ( hit.Shape is Sphere s && at( hit.Bone.Name ) is { } middle ) parts.Add( BBox.FromPositionAndSize( middle.PointToWorld( s.Center ), s.Radius * 2 ) );
+			return parts;
+		}
+		var spread = BBox.FromPoints( Parts( n => model.GetBoneTransform( n ) ).SelectMany( b => b.Corners ) );
+		var (low, high) = (Vector3.Min( model.RenderBounds.Mins - spread.Mins, 0 ), Vector3.Max( model.RenderBounds.Maxs - spread.Maxs, 0 ));
+		return Parts( n => rest.Bones.TryGetValue( n, out var place ) ? place : null ).Select( b => new BBox( b.Mins + low, b.Maxs + high ) );
+	}
+}
+
 /// <summary>Builds one NPC for the spawn menu, with the settings the game's stages use most for its kind.</summary>
 sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 {
@@ -35,7 +104,7 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 	protected override async Task<object> LoadAsync()
 	{
 		var host = Host;
-		var settings = await GameTask.RunInThreadAsync( () => Usual( host ) );
+		var (settings, rest) = await GameTask.RunInThreadAsync( () => (Usual( host ), He2StockClip.Of( host, kind )) );
 		await GameTask.MainThread();
 		var path = $"{kind.Archive}/{kind.Model}.vmdl";
 		await NpcFiles.Preload( host, kind.Extra.Prepend( path ).Append( kind.Weapon ).Concat( kind.Type.IsAssignableTo( typeof( HedgehogEnemy ) ) ? EnemyPieces.Models( host ) : [] ).Where( p => p is not null ) );
@@ -47,11 +116,11 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 		await GameTask.MainThread();
 
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", kind.Title ).WithMetadata( "Group", kind.Group )
-			.WithMetadata( "PreviewModel", model.Name ).WithMetadata( "PreviewSequence", kind.Idle );
+			.WithMetadata( "PreviewModel", model.Name ).WithMetadata( "PreviewSequence", rest?.Clip ?? "" );
 		using ( builder.Scope() )
 		{
 			Game.ActiveScene.Enabled = false;
-			Build( host, kind, model, settings );
+			Build( host, kind, model, settings, rest );
 		}
 		return prefab = builder.Create();
 	}
@@ -64,7 +133,7 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 	}
 
 	/// <summary>Puts an NPC together in the active scene.</summary>
-	static GameObject Build( He2Mount host, NpcKind kind, Model model, string settings )
+	static GameObject Build( He2Mount host, NpcKind kind, Model model, string settings, RestingPose rest )
 	{
 		const float M = He2Space.Scale;
 		var root = new GameObject( true, kind.Title );
@@ -104,6 +173,7 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 		{
 			weapon = new GameObject( root, true, "weapon" ).AddComponent<ModelRenderer>();
 			weapon.Model = held;
+			if ( rest?.Bones.TryGetValue( kind.WeaponBone, out var hand ) == true ) weapon.LocalTransform = hand;
 		}
 
 		if ( kind.Type.IsAssignableTo( typeof( HedgehogEnemy ) ) ) root.AddComponent<SensesLayer>();
@@ -112,6 +182,7 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 		(npc.Kind, npc.Parameters, npc.Motion, npc.Renderer, npc.DisplayName, npc.Size, npc.Weapon) = (kind.Name, settings, motion, renderer, kind.Title, size, weapon);
 		npc.EyeHeight = size.z + size.y * 0.25f;
 		npc.Health = npc.MaxHealth = kind.Health > 0 ? kind.Health : MathF.Max( 1, config.Number( config.Ending( "maxHealthPoint" ), kind.Group == NpcCatalogue.Characters ? 100 : 1 ) );
+		MenuPicture.Arrange( root, renderer, rest );
 		return root;
 	}
 

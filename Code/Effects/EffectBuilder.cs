@@ -28,6 +28,49 @@ sealed class EffectBuilder
 			if ( Count == Vertices.Length ) Array.Resize( ref Vertices, Count * 2 );
 			Vertices[Count++] = v;
 		}
+
+		/// <summary>
+		/// A corner of a flat particle: which one, where on its axes, and where on its texture. The ones stand for the opacity
+		/// and the colour that a mesh has at each corner.
+		/// </summary>
+		public void Corner( int number, float x, float y, float u, float v ) => Add( new Vertex
+		{
+			Position = new Vector3( x, y, 0 ), TexCoord0 = new Vector4( u, v, 1, 0 ), TexCoord1 = new Vector4( number, 1, 1, 1 ),
+		} );
+
+		public void Clear() => (Count, Bounds) = (0, new BBox( new Vector3( float.MaxValue ), new Vector3( float.MinValue ) ));
+
+		/// <summary>Makes room in the bounds for something at a place.</summary>
+		public void Grow( Vector3 at, float reach )
+		{
+			Bounds.Mins = Vector3.Min( Bounds.Mins, at - reach );
+			Bounds.Maxs = Vector3.Max( Bounds.Maxs, at + reach );
+		}
+
+		/// <summary>Hands the corners to the engine for this frame. Main thread.</summary>
+		public void Show( SceneWorld world, EffectLight light )
+		{
+			if ( Object is null )
+			{
+				if ( Count == 0 ) return;
+				Object = new SceneDynamicObject( world ) { Material = EffectTables.Material };
+				Object.Flags.CastShadows = false;
+				Object.Tags.Add( "effect" );
+				Object.Attributes.SetCombo( "D_BLEND", (int)(Pass & EffectPass.BlendMask) );
+				Object.Attributes.SetCombo( "D_ON_TOP", (Pass & EffectPass.OnTop) != 0 ? 1 : 0 );
+				Object.Attributes.SetCombo( "D_SCREEN", (Pass & EffectPass.Screen) != 0 ? 1 : 0 );
+				if ( (Pass & EffectPass.Screen) != 0 ) Object.Flags.WantsFrameBufferCopy = true;
+			}
+			Object.Init( Graphics.PrimitiveType.Triangles );
+			Object.RenderingEnabled = Count > 0;
+			if ( Count == 0 ) return;
+			Object.AddVertex( Vertices.AsSpan( 0, Count ) );
+			Object.Bounds = Bounds;
+			Object.Attributes.Set( "Particles", EffectTables.Particles );
+			Object.Attributes.Set( "Emitters", EffectTables.Emitters );
+			Object.Attributes.Set( "StageBrightness", light.Measured );
+			Object.Attributes.Set( "StageUnits", light.Units );
+		}
 	}
 
 	public struct Light
@@ -62,11 +105,7 @@ sealed class EffectBuilder
 		RecordCount = 0;
 		Lights.Clear();
 		Models.Clear();
-		foreach ( var batch in Batches )
-		{
-			batch.Count = 0;
-			batch.Bounds = new BBox( new Vector3( float.MaxValue ), new Vector3( float.MinValue ) );
-		}
+		foreach ( var batch in Batches ) batch.Clear();
 
 		order.Clear();
 		foreach ( var emitter in effect.Emitters )
@@ -97,7 +136,8 @@ sealed class EffectBuilder
 	{
 		foreach ( var batch in Batches )
 			if ( batch.Pass == pass ) return batch;
-		var added = new Batch { Pass = pass, Bounds = new BBox( new Vector3( float.MaxValue ), new Vector3( float.MinValue ) ) };
+		var added = new Batch { Pass = pass };
+		added.Clear();
 		Batches.Add( added );
 		return added;
 	}
@@ -107,12 +147,6 @@ sealed class EffectBuilder
 		if ( RecordCount == Records.Length ) Array.Resize( ref Records, RecordCount * 2 );
 		Records[RecordCount] = record;
 		return RecordCount++;
-	}
-
-	static void Grow( Batch batch, Vector3 at, float reach )
-	{
-		batch.Bounds.Mins = Vector3.Min( batch.Bounds.Mins, at - reach );
-		batch.Bounds.Maxs = Vector3.Max( batch.Bounds.Maxs, at + reach );
 	}
 
 	// ---- Sprites and meshes
@@ -161,6 +195,8 @@ sealed class EffectBuilder
 			{
 				// Own turn first, then lined up with where the particle goes
 				var turn = EmitterState.Turn( settings.Type == ParticleType.Quad ? -p.Turn : p.Turn );
+				// The game turns these by a quarter about their direction
+				if ( settings.Type == ParticleType.Quad && !facesCamera ) turn *= HeMatrix.CreateRotationY( MathF.PI / 2 );
 				var direction = kind == 0 ? HeVector.UnitY : emitter.Direction( p, kind, i );
 				if ( kind != 0 && !facesCamera ) turn *= EmitterState.Turn( new HeVector( MathF.Acos( Math.Clamp( direction.Y, -1, 1 ) ), MathF.Atan2( direction.X, direction.Z ), 0 ) );
 				var own = facesCamera ? turn : turn * axes;
@@ -192,7 +228,7 @@ sealed class EffectBuilder
 			Fill( ref record, emitter, p, p.Color1, p.Color2, p.Color3, p.Color4 );
 			int number = AddRecord( record );
 			float reach = Math.Max( size.X, Math.Max( size.Y, size.Z ) ) * (d.Reach + pivot.Length) * He2Space.Scale + d.Margin * He2Space.Scale;
-			Grow( batch, centre, reach );
+			batch.Grow( centre, reach );
 
 			if ( d.Mesh is { } mesh )
 			{
@@ -204,21 +240,20 @@ sealed class EffectBuilder
 				}
 				continue;
 			}
-			Corner( batch, number, pivot.x - 0.5f, pivot.y + 0.5f, 0, 0 );
-			Corner( batch, number, pivot.x + 0.5f, pivot.y + 0.5f, 1, 0 );
-			Corner( batch, number, pivot.x + 0.5f, pivot.y - 0.5f, 1, 1 );
-			Corner( batch, number, pivot.x - 0.5f, pivot.y + 0.5f, 0, 0 );
-			Corner( batch, number, pivot.x + 0.5f, pivot.y - 0.5f, 1, 1 );
-			Corner( batch, number, pivot.x - 0.5f, pivot.y - 0.5f, 0, 1 );
+			// Counter-clockwise, as the engine wants a front
+			batch.Corner( number, pivot.x - 0.5f, pivot.y + 0.5f, 0, 0 );
+			batch.Corner( number, pivot.x + 0.5f, pivot.y - 0.5f, 1, 1 );
+			batch.Corner( number, pivot.x + 0.5f, pivot.y + 0.5f, 1, 0 );
+			batch.Corner( number, pivot.x - 0.5f, pivot.y + 0.5f, 0, 0 );
+			batch.Corner( number, pivot.x - 0.5f, pivot.y - 0.5f, 0, 1 );
+			batch.Corner( number, pivot.x + 0.5f, pivot.y - 0.5f, 1, 1 );
 		}
 	}
 
-	static void Corner( Batch batch, int number, float x, float y, float u, float v ) => batch.Add( new Vertex
-	{
-		Position = new Vector3( x, y, 0 ), TexCoord0 = new Vector4( u, v, 0, 0 ), TexCoord1 = new Vector4( number, 0, 0, 0 ),
-	} );
-
 	// ---- Colours and textures
+
+	/// <summary>Factor for the colours of lit particles, from <see cref="EffectLight"/>.</summary>
+	public float SurfaceLight = 1;
 
 	void Fill( ref GpuParticle record, EmitterState emitter, ParticleState p, System.Numerics.Vector4 one, System.Numerics.Vector4 two, System.Numerics.Vector4 three, System.Numerics.Vector4 four )
 	{
@@ -226,6 +261,8 @@ sealed class EffectBuilder
 		// The tint of whoever plays the effect goes onto what both stages come to: multiplying the first is the same where the
 		// stages multiply; where they add, the second needs it too
 		bool adds = d.Emitter.MergeColor != 0;
+		float light = d.IsLit && d.Emitter.Blend != EffectBlend.Multiply ? SurfaceLight : 1;
+		var tint = new Vector4( this.tint.x * light, this.tint.y * light, this.tint.z * light, this.tint.w );
 		record.Color1 = new Vector4( one.X * tint.x, one.Y * tint.y, one.Z * tint.z, one.W * tint.w );
 		record.Color2 = new Vector4( two.X * tint.x, two.Y * tint.y, two.Z * tint.z, two.W );
 		record.Color3 = adds ? new Vector4( three.X * tint.x, three.Y * tint.y, three.Z * tint.z, three.W ) : new Vector4( three.X, three.Y, three.Z, three.W );
@@ -288,7 +325,8 @@ sealed class EffectBuilder
 	{
 		int first = t.FirstFrame, last = Math.Max( t.LastFrame, first ), count = last - first + 1;
 		int type = t.PatternType, start = Math.Clamp( t.StartFrame, first, last );
-		if ( (t.Flags & 0x40) != 0 ) start = first + (int)(EffectRandom.Hash( seed, 5 ) * count);
+		bool anyStart = (t.Flags & 0x40) != 0;
+		if ( anyStart ) start = first + (int)(EffectRandom.Hash( seed, 5 ) * count);
 		if ( t.PatternCurve is { Tracks.Length: > 0 } curve )
 		{
 			float at = Math.Clamp( curve.Evaluate( 0, curve.Frame( curve.UseEmitterTime ? emitter.Age : p.Age, p.Lifetime ), seed, 0 ), 0, 255 );
@@ -310,7 +348,7 @@ sealed class EffectBuilder
 		int step = (int)frame, direction = type % 2 == 1 ? 1 : -1;
 		now = Wrap( start + step * direction, first, count, t.PatternRepeat );
 		next = Wrap( start + (step + 1) * direction, first, count, t.PatternRepeat );
-		return frame - step;
+		return anyStart ? 0 : frame - step;   // from a random start the pictures change without a fade
 	}
 
 	static int Wrap( int frame, int first, int count, int repeat ) => repeat == 0 ? first + ((frame - first) % count + count) % count : Math.Clamp( frame, first, first + count - 1 );
@@ -398,7 +436,7 @@ sealed class EffectBuilder
 			record.Y.w = d.Particle.DepthOffset * He2Space.Scale;
 			Fill( ref record, emitter, look, Lerp( a.Color1, b.Color1, t ), Lerp( a.Color2, b.Color2, t ), Lerp( a.Color3, b.Color3, t ), Lerp( a.Color4, b.Color4, t ) );
 			AddRecord( record );
-			Grow( batch, centre, width + d.Margin * He2Space.Scale );
+			batch.Grow( centre, width + d.Margin * He2Space.Scale );
 		}
 
 		int strips = kind switch { 1 => 2, 5 => Math.Clamp( sides, 3, 16 ), _ => 1 };
@@ -415,12 +453,12 @@ sealed class EffectBuilder
 			for ( int i = 0; i + 1 < count; i++ )
 			{
 				float v0 = i / (count - 1f), v1 = (i + 1) / (count - 1f);
-				Corner( batch, first + i, x0, y0, u0, v0 );
-				Corner( batch, first + i, x1, y1, u1, v0 );
-				Corner( batch, first + i + 1, x1, y1, u1, v1 );
-				Corner( batch, first + i, x0, y0, u0, v0 );
-				Corner( batch, first + i + 1, x1, y1, u1, v1 );
-				Corner( batch, first + i + 1, x0, y0, u0, v1 );
+				batch.Corner( first + i, x0, y0, u0, v0 );
+				batch.Corner( first + i, x1, y1, u1, v0 );
+				batch.Corner( first + i + 1, x1, y1, u1, v1 );
+				batch.Corner( first + i, x0, y0, u0, v0 );
+				batch.Corner( first + i + 1, x1, y1, u1, v1 );
+				batch.Corner( first + i + 1, x0, y0, u0, v1 );
 			}
 		}
 	}
@@ -439,14 +477,15 @@ sealed class EffectBuilder
 	/// <summary>As for the lamps of a stage: the game divides a lamp's power by 4 pi d^2 and by pi for the surface.</summary>
 	const float LightScale = 1 / (4 * MathF.PI * MathF.PI);
 
-	/// <summary>Factor of the units a stage's lamps are in; EffectLight sets it.</summary>
+	/// <summary>Factor of the units a stage's lamps are in, from <see cref="EffectLight"/>.</summary>
 	public float LightUnits = 1;
 
 	void AddLights( EmitterState emitter )
 	{
 		foreach ( var p in emitter.Particles )
 		{
-			float strength = p.Color1.W * tint.w * LightScale * LightUnits, radius = p.Extent.X * emitter.Scale.X * He2Space.Scale;
+			// The game leaves a lamp's own opacity out, and many files have next to none; only the end of the effect dims it
+			float strength = emitter.Alpha * tint.w * LightScale * LightUnits, radius = p.Extent.X * emitter.Scale.X * He2Space.Scale;
 			if ( strength <= 0 || radius <= 0 ) continue;
 			Lights.Add( new Light
 			{

@@ -34,6 +34,10 @@ public sealed partial class ShadowMotion
 	// Estimated: these are in the part of the exe that can't be read.
 	/// <summary>How far below him the ground may drop away in one step.</summary>
 	const float SnapDown = 0.35f;
+	/// <summary>The highest step he runs up without a jump: as much as the engine's own players take.</summary>
+	const float StepHeight = 18 / 39.37f;
+	/// <summary>Cosine of the slant at which his sphere may rest on an edge: enough for the steepest stairs.</summary>
+	const float EdgeLean = 0.45f;
 	/// <summary>Gap kept to every surface, so the next sweep doesn't start inside it.</summary>
 	const float Skin = 0.02f;
 	/// <summary>How fast he drifts back onto the line of a side-view section.</summary>
@@ -114,8 +118,11 @@ public sealed partial class ShadowMotion
 		Boosting = Grounded = touchedWall = ignoreSlope = false;
 		rail = null;
 		RefreshAir();
+		var was = State;
 		Enter( MoveState.Fall );
 		if ( Probe( SnapDown ) ) Enter( MoveState.Stand );
+		// Beaten, running or in the air a moment ago, he must not go on looking like it.
+		if ( State != was ) Tell( MotionEventKind.Action, Grounded ? "STAND" : "FALL" );
 	}
 
 	/// <summary>Moves him by a time. Steps of a 60th of a second are what the game does.</summary>
@@ -195,6 +202,8 @@ public sealed partial class ShadowMotion
 		State = state;
 		StateTime = 0;
 		propped = 0;
+		if ( state != MoveState.Run ) (shoulder, side, beside) = (MotionButtons.None, 0, Vector3.Zero);
+		main = action ?? main;
 		if ( action is not null ) Tell( MotionEventKind.Action, action );
 		if ( sound is not null ) Tell( MotionEventKind.Sound, sound );
 	}
@@ -268,10 +277,25 @@ public sealed partial class ShadowMotion
 	bool TooSteep( in SurfaceHit hit ) => (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) == 0
 		&& hit.Normal.Y < MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians ) && hit.Normal.Y >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians );
 
-	/// <summary>Out of whatever moved into him.</summary>
+	/// <summary>Out of whatever moved into him, but not into something else.</summary>
 	void SqueezeOut()
 	{
-		for ( int i = 0; i < 3 && world.Overlap( centre, Radius, out var hit ); i++ ) centre += hit.Normal * (hit.Depth + Skin * 0.5f);
+		for ( int i = 0; i < 3 && world.Overlap( centre, Radius, out var hit ); i++ )
+		{
+			var way = hit.Normal * (hit.Depth + Skin * 0.5f);
+			float over = Grounded ? -Vector3.Dot( hit.Normal, groundNormal ) : 0;
+			if ( over > 0 )
+			{
+				// The nearest way out of a car that has come over him leads into the ground. It shoves him along instead.
+				float far = Radius - hit.Depth;
+				var aside = Flat( hit.Normal, groundNormal );
+				float ahead = aside.Length();
+				if ( ahead < 0.1f ) (aside, ahead) = (Flat( hit.Drive, groundNormal ), 0);
+				way = Unit( aside, -heading ) * (MathF.Sqrt( Radius * Radius - far * over * far * over ) - far * ahead + Skin * 0.5f);
+			}
+			if ( world.Sweep( centre, centre + way, Radius, out var stop ) && Vector3.Dot( stop.Normal, way ) < 0 ) way *= stop.Fraction;
+			centre += way;
+		}
 	}
 
 	/// <summary>Moves along the ground and stays on it. The velocity keeps its size over bends and loses what goes into walls.</summary>
@@ -280,7 +304,8 @@ public sealed partial class ShadowMotion
 		moved = true;
 		var aside = HoldLine( dt );
 		var carrier = groundVelocity;
-		var motion = (Velocity + carrier) * dt + aside;
+		var motion = (Velocity + beside + carrier) * dt + aside;
+		bool stepped = false;
 		for ( int i = 0; i < 5; i++ )
 		{
 			float length = motion.Length();
@@ -295,6 +320,14 @@ public sealed partial class ShadowMotion
 			centre += way * gone;
 			motion = way * (length - gone);
 			if ( Vector3.Dot( way, hit.Normal ) >= 0 ) continue;
+			if ( hit.Rim != Vector3.Zero && centre.Y - Radius + StepHeight >= hit.Point.Y )
+			{
+				// The sphere rolls up over the edge of a step. He stays as upright and as fast as he is.
+				stepped = true;
+				motion = Carry( motion, groundNormal, hit.Normal );
+				motion -= hit.Normal * MathF.Min( Vector3.Dot( motion, hit.Normal ), 0 );
+				continue;
+			}
 			if ( CanRunOn( hit, groundNormal ) )
 			{
 				motion = Carry( motion, groundNormal, hit.Normal );
@@ -313,23 +346,38 @@ public sealed partial class ShadowMotion
 			}
 			// A wall: square to the ground, so that running into one never lifts him.
 			var stop = Unit( Flat( hit.Normal, groundNormal ), hit.Normal );
-			if ( !touchedWall && Vector3.Dot( Velocity, stop ) < 0 ) (touchedWall, wall) = (true, hit);
+			if ( Vector3.Dot( Velocity, stop ) < 0 )
+			{
+				if ( !touchedWall ) (touchedWall, wall) = (true, hit);
+				Graze( stop );
+			}
 			Velocity -= stop * MathF.Min( Vector3.Dot( Velocity, stop ), 0 );
 			motion -= stop * MathF.Min( Vector3.Dot( motion, stop ), 0 );
 			motion -= hit.Normal * MathF.Min( Vector3.Dot( motion, hit.Normal ), 0 );
 		}
 
-		if ( !Probe( SnapDown ) ) LeaveGround( carrier );
+		if ( !Probe( SnapDown, stepped ) ) LeaveGround( carrier );
 		else TurnUp( groundNormal, UpTurn * dt );
 	}
 
-	/// <summary>Looks for ground below and stands on it.</summary>
-	bool Probe( float reach )
+	/// <summary>Looks for ground below and stands on it. On his way up a step its edge will do.</summary>
+	bool Probe( float reach, bool stepping = false )
 	{
 		float length = reach + Skin;
-		Grounded = world.Sweep( centre, centre - groundNormal * length, Radius, out var hit ) && CanRunOn( hit, groundNormal );
+		bool ran = Grounded;
+		Grounded = world.Sweep( centre, centre - groundNormal * length, Radius, out var hit );
+		// Over an edge he stands the way the ground beside it does, not leaning like the sphere's side.
+		if ( hit.Rim != Vector3.Zero && (stepping || hit.Normal.Y > EdgeLean) ) hit.Normal = hit.Rim;
+		Grounded = Grounded && CanRunOn( hit, groundNormal );
 		if ( !Grounded ) return false;
 		centre -= groundNormal * MathF.Max( hit.Fraction * length - Skin, -Skin );
+		// From one thing onto another that moves differently he takes along the speed he has, he doesn't gain by it. Ground that
+		// starts or stops more gently than this carries him with it.
+		if ( ran && Vector3.Distance( groundVelocity, hit.Velocity ) > 1 )
+		{
+			var way = Unit( Velocity, heading );
+			Velocity = way * MathF.Max( Vector3.Dot( Velocity + groundVelocity - hit.Velocity, way ), 0 );
+		}
 		groundVelocity = hit.Velocity;
 		Follow( hit );
 		return true;
@@ -349,7 +397,8 @@ public sealed partial class ShadowMotion
 	void LeaveGround( Vector3 carrier )
 	{
 		Grounded = false;
-		Velocity += carrier;
+		Velocity += carrier + beside;
+		beside = Vector3.Zero;
 		groundVelocity = Vector3.Zero;
 		var ahead = Flat( heading, WorldUp );
 		heading = ahead.LengthSquared() > 0.01f ? Vector3.Normalize( ahead ) : Unit( Flat( Carry( heading, groundNormal, WorldUp ), WorldUp ), Vector3.UnitZ );
@@ -421,10 +470,25 @@ public sealed partial class ShadowMotion
 	/// <summary>Running or standing, whichever fits the speed he has.</summary>
 	void BackToGround( string landing = null )
 	{
-		bool moving = Flat( Velocity, groundNormal ).Length() > 0.5f || Wish() != Vector3.Zero;
-		if ( moving ) heading = Unit( Flat( Velocity, groundNormal ), heading );
+		float speed = Flat( Velocity, groundNormal ).Length();
+		bool moving = speed > 0.5f || Wish() != Vector3.Zero;
+		// Hardly moving, pressed at a wall for example, he keeps looking where he looked.
+		if ( speed > 1 ) heading = Unit( Flat( Velocity, groundNormal ), heading );
 		Enter( moving ? MoveState.Run : MoveState.Stand, moving ? RunAction : landing ?? "STAND" );
 	}
 
-	string RunAction => Boosting ? "BOOST" : "RUNNING";
+	string RunAction => side > 0 ? "SHIFT_L" : side < 0 ? "SHIFT_R" : Boosting ? "BOOST" : "RUNNING";
+
+	/// <summary>What he goes on with once a gesture is over, such as throwing a spear. His machine knows the way back, not the moment.</summary>
+	public string Onward => State switch
+	{
+		MoveState.Stand or MoveState.Step => "STAND",
+		MoveState.Squat => "SQUAT_LOOP",
+		MoveState.Run or MoveState.Brake or MoveState.QuickTurn => RunAction,
+		MoveState.Slide or MoveState.Slip or MoveState.Drift or MoveState.WallRun or MoveState.WallCling => main,
+		MoveState.Grind => "GRIND",
+		_ => "FALL",
+	};
+
+	string main = "STAND";
 }

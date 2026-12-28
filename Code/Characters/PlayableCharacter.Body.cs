@@ -7,21 +7,51 @@ namespace HedgehogEngine2;
 // What he looks like. The one who plays him decides which move is shown; every machine draws it.
 public sealed partial class PlayableCharacter
 {
-	/// <summary>What is seen while he is rolled up, a model of its own.</summary>
-	[Property] public GameObject Ball { get; set; }
-
 	HedgehogAnimator animator, rolling;
 	Vector3 shownUp = Vector3.Up, shownFacing = Vector3.Forward;
 	float lean;
 	readonly Queue<(float Time, Vector3 Way)> ways = new();
 
+	/// <summary>What his machine, clips and effect lists are called.</summary>
+	string Machine => string.IsNullOrEmpty( Moves ) ? Character[(Character.LastIndexOf( '/' ) + 1)..] : Moves;
+
 	void MakeBody()
 	{
 		Body = Make( GameObject, "Character", Character );
-		// Named after him: chr_shadow rolls up into the model chr_shadowspin, moved by the machine chr_shadow_spin.
-		if ( Host.GetByPath( Host.Asset( Character + "spin.vmdl" ) ) is null ) return;
-		Ball = Make( Body, "Ball", Character + "spin" );
-		Ball.GetComponent<HedgehogAnimator>().Machine = NameOf( Character ) + "_spin";
+		MakeBall();
+		if ( string.IsNullOrEmpty( Moves ) ) return;
+		Borrow( Body, Moves, Moves );
+		// The ball's machine is chr_shadow_spin, its one bone and its clips belong to chr_shadowspin.
+		Borrow( Ball, Moves + "_spin", Moves + "spin" );
+	}
+
+	/// <summary>Moves a body by another one's files.</summary>
+	static void Borrow( GameObject body, string machine, string skeleton )
+	{
+		if ( body.IsValid() && body.GetComponent<HedgehogAnimator>( true ) is { } found ) (found.Machine, found.Skeleton) = (machine, skeleton);
+	}
+
+	/// <summary>The machine with a clip for every move.</summary>
+	const string Complete = "chr_shadow";
+
+	/// <summary>
+	/// The game gave Movie Shadow clips for what his own stage asks of him; the other five hundred entries of his machine all
+	/// point at one of him standing. Here he gets everywhere, so there he moves the way Shadow does.
+	/// </summary>
+	static async Task FillGaps( MotionLibrary motion, string character )
+	{
+		int cut = character.LastIndexOf( '/' );
+		await GameTask.RunInThreadAsync( () =>
+		{
+			try
+			{
+				if ( motion.Find( character[..cut], character[(cut + 1)..] )?.Machine is not { } his || motion.Find( "character/shadow", Complete )?.Machine is not { } all ) return;
+				foreach ( var clip in his.Clips )
+					if ( all.FindClip( clip.Name ) is { ResourceName: { } file } && Move( file ) != Move( clip.ResourceName ) ) clip.ResourceName = file;
+			}
+			catch ( Exception e ) { Log.Warning( $"{character}: the moves he lacks stay as they are: {e.Message}" ); }
+		} );
+		static string Move( string clip ) => clip[(clip.IndexOf( '@' ) + 1)..];
 	}
 
 	GameObject Make( GameObject parent, string name, string model )
@@ -65,7 +95,11 @@ public sealed partial class PlayableCharacter
 			Leave();
 			return;
 		}
+		bool mine = !IsProxy;
 		StepOutsideTime();
+		if ( mine && !aside && !Gone ) LookForUse();
+		// Beaten, or what he used has changed him into somebody else.
+		if ( mine && Gone ) return;
 		DrawHud();
 		if ( !Body.IsValid() ) return;
 		FindBody();
@@ -77,23 +111,26 @@ public sealed partial class PlayableCharacter
 		if ( shownFacing.IsNearZeroLength ) shownFacing = Facing;
 		Body.WorldPosition = Middle - shownUp * FeetBelow;
 		Body.WorldRotation = Rotation.LookAt( shownFacing, shownUp );
+		if ( Controller.GetComponentInParent<Sandbox.Movement.ISitTarget>() is not null ) SitDown();
 		if ( !IsProxy ) Animate();
+		if ( climbing && animator.IsValid() ) climbed += animator.WorldRotation * animator.RootMotion.Position;
 		if ( Ball.IsValid() && Ball.Enabled != Rolled ) Roll( Rolled );
 		ShowEffects();
 	}
 
-	/// <summary>Shows or hides him as a ball: a model of its own, with the effect its states start around it.</summary>
-	void Roll( bool on )
-	{
-		Ball.Enabled = on;
-		// Every time from the beginning, not from where the last roll would be by now.
-		if ( on ) rolling?.SetState( "SPINJUMP", restart: true );
-		// Left in place, the last roll's effects would all start over together with the next one.
-		else foreach ( var old in Ball.GetComponentsInChildren<HedgehogEffect>( true ).ToArray() ) old.GameObject.Destroy();
-	}
+	/// <summary>How far his hips are above what he sits on, units. By eye.</summary>
+	const float SitsAbove = 1.5f;
 
-	/// <summary>True while the graph shows him as a ball.</summary>
-	public bool Rolled => animator.IsValid() && animator.HasFlag( "ball" );
+	/// <summary>
+	/// The player's own body still sits in the seat, only nobody sees it. His hips go where its hips are, down on the seat as it
+	/// is drawn: people are placed by eye there, some float above it and some are halfway in it.
+	/// </summary>
+	void SitDown()
+	{
+		if ( !animator.IsValid() || !Controller.Renderer.IsValid() || !Controller.Renderer.TryGetBoneTransform( "pelvis", out var pelvis ) ) return;
+		var under = Scene.Trace.Ray( pelvis.Position + shownUp * 8, pelvis.Position - shownUp * 12 ).UseRenderMeshes().IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ).RunAll().FirstOrDefault( h => h.Hit && !h.StartedSolid );
+		Body.WorldPosition += (under.Hit ? under.HitPosition + shownUp * SitsAbove : pelvis.Position) - animator.Bone( "Hips" ).Position;
+	}
 
 	/// <summary>Tells the graph how fast he is and how much he turns; the curves are the game's.</summary>
 	void Animate()
@@ -103,6 +140,8 @@ public sealed partial class PlayableCharacter
 		var rules = motion.Rules;
 		var (jog, skate, run) = (rules.Jog, rules.Skate, rules.Running);
 		float v = Speed.Length / He2Space.Scale;
+		// Something stops him while he pushes on: he jogs on the spot, at the speed the first push of the stick gives him.
+		if ( State == MoveState.Run && stick.LengthSquared >= 0.0025f ) v = MathF.Max( v, jog.StartSpeed );
 		animator.Set( "RUN_BLEND", Curve( v, (0, 0), (jog.MaxSpeed, 0.5f), (jog.SkatingStartSpeed, 1), (skate.MaxSpeed, 2) ) );
 		animator.Set( "RUN_SPEED", Curve( v, (0, 0), (jog.StartSpeed, jog.StartAnimSpeed), (jog.MaxSpeed, jog.AnimSpeed), (skate.MaxSpeed, skate.AnimSpeed) ) );
 		animator.Set( "SPEED_RATIO", (v / rules.Grind.MaxSpeed).Clamp( 0, 1 ) );
@@ -118,6 +157,11 @@ public sealed partial class PlayableCharacter
 		lean = MathX.Approach( lean, wanted, (MathF.Abs( wanted ) < 0.01f ? run.LeanBackSpeed : run.LeanSpeed) * CameraDelta );
 		animator.Set( "LR", lean );
 
+		// In the air and along walls every move has an end of its own; only what he threw a spear in goes on.
+		if ( animator.Finished && !climbing && !aside && (State is MoveState.Stand or MoveState.Run or MoveState.Grind || animator.State.StartsWith( "SHOT_" )) ) animator.SetState( motion.Onward );
+		// Running and boosting have a clip each, and what leads back to running by itself doesn't know which of them it should be.
+		else if ( State == MoveState.Run && animator.State is "RUNNING" or "BOOST" && animator.State != motion.Onward ) animator.SetState( motion.Onward );
+
 		if ( State != MoveState.WallRun ) return;
 		var side = Vector3.Cross( Up, Vector3.Up ).Normal;
 		animator.Set( "WALLRUN_LR", -Vector3.Dot( Facing, side ) );
@@ -125,7 +169,7 @@ public sealed partial class PlayableCharacter
 	}
 
 	/// <summary>Rates the game sets from code that can't be read; the clips are right at 1.</summary>
-	static readonly string[] PlainSpeeds = ["TEMP_SPEED", "PLAYSPEED_RATIO", "SIDESTEP_SPEED", "WALLRUN_SPEED", "SPEED", "ATTACK_SPEED"];
+	static readonly string[] PlainSpeeds = ["TEMP_SPEED", "PLAYSPEED_RATIO", "SIDESTEP_SPEED", "WALLRUN_SPEED", "SPEED", "ATTACK_SPEED", "CLIMBING_SPEED"];
 
 	/// <summary>A line through points, flat before the first and after the last.</summary>
 	static float Curve( float x, params ReadOnlySpan<(float X, float Y)> points )

@@ -54,9 +54,28 @@ sealed class SideAnimations( SkinnedModelRenderer renderer ) : IDisposable
 	void SetMaterial( MirageAnimationKind kind, MirageAnimationFile file, MirageAnimation animation, float frame )
 	{
 		if ( file.Target is null ) return;
-		if ( !materials.TryGetValue( file.Target, out var copies ) ) materials[file.Target] = copies = He2MaterialMotion.CopyFor( renderer, file.Target );
+		if ( !materials.TryGetValue( file.Target, out var copies ) ) materials[file.Target] = copies = He2MaterialMotion.CopyFor( renderer, OwnName( file.Target ) );
 		foreach ( var copy in copies ) copy.Show( kind, animation, frame );
 		changed |= copies.Length > 0;
+	}
+
+	/// <summary>
+	/// The model's own material for one that a clip names. Who plays the clips of somebody else has eyes too, only under his
+	/// own name: <c>chr_shadow_eyeL</c> is <c>chr_sonic_eyeL</c> on Sonic.
+	/// </summary>
+	string OwnName( string material )
+	{
+		int second = material.IndexOf( '_', material.IndexOf( '_' ) + 1 );
+		if ( second < 0 ) return material;
+		string alike = null;
+		for ( int i = 0; i < renderer.Materials.Count; i++ )
+		{
+			if ( renderer.Materials.GetOriginal( i )?.Name is not { } path || path.IndexOf( ".vmat", StringComparison.OrdinalIgnoreCase ) is not (int end and > 0) ) continue;
+			var name = path[(path.LastIndexOf( '/', end ) + 1)..end];
+			if ( name.Equals( material, StringComparison.OrdinalIgnoreCase ) ) return material;
+			if ( name.EndsWith( material[second..], StringComparison.OrdinalIgnoreCase ) ) alike ??= name;
+		}
+		return alike ?? material;
 	}
 
 	void Reset()

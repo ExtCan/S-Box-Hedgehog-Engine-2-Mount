@@ -4,11 +4,11 @@ using System.Collections;
 namespace HedgehogEngine2;
 
 /// <summary>
-/// The Man, a figure made of moving pieces: runs up to someone and swings its arms, sends a wave along the ground at those
+/// The Soldier, a figure made of moving pieces: runs up to someone and swings its arms, sends a wave along the ground at those
 /// a little further away, or spins with its arms out. Follows the game's own decision table (man.aism): fight while the
 /// target is in its area, otherwise search and go home.
 /// </summary>
-[Title( "Man" ), Category( "Hedgehog Engine 2" ), Icon( "accessibility_new" )]
+[Title( "Soldier" ), Category( "Hedgehog Engine 2" ), Icon( "accessibility_new" )]
 public sealed class Man : HedgehogEnemy
 {
 	/// <summary>Metres per second. The clip decides it in the game: this is where the feet don't slide.</summary>

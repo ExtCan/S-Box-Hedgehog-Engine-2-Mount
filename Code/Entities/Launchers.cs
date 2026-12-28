@@ -143,7 +143,7 @@ public sealed class DashGimmick : StageGimmick
 }
 
 /// <summary>Speeds up whoever grinds through it.</summary>
-[Title( "Grind Booster" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "double_arrow" )]
+[Title( "Dash Rail" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "double_arrow" )]
 public sealed class GrindBoosterGimmick : StageGimmick
 {
 	protected override void Touched( IStageActor who )
@@ -171,7 +171,7 @@ public sealed class GrindBoosterGimmick : StageGimmick
 /// how it leaves the ramp and how it comes down. Those on water and in the sixth world throw at a speed that depends on
 /// how fast one arrives.
 /// </summary>
-[Title( "Jump Board" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "moving" )]
+[Title( "Jump Panel" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "moving" )]
 public sealed class JumpBoardGimmick : StageGimmick
 {
 	/// <summary>How steep the ramps are, from the game's code: the curve leaves them at this angle.</summary>

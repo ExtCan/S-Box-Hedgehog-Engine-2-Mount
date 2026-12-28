@@ -4,7 +4,7 @@ using System.Collections;
 namespace HedgehogEngine2;
 
 /// <summary>
-/// The Egg Pawn: runs at its enemy with its fists or a lance, or fires a slow missile from a cannon. Without one in sight it
+/// The Egg Pawn: runs at its enemy with its fists or a spear, or fires a slow missile from a bazooka. Without one in sight it
 /// stands, walks to and fro or follows a path.
 /// </summary>
 [Title( "Egg Pawn" ), Category( "Hedgehog Engine 2" ), Icon( "smart_toy" )]

@@ -105,8 +105,8 @@ public abstract class ChaosCreature : HedgehogEnemy
 	}
 }
 
-/// <summary>Chaos Pillar: stands where it is. Some shield themselves with their tentacles and are only open after an attack or a Chaos Spear.</summary>
-[Title( "Chaos Pillar" ), Category( "Hedgehog Engine 2" ), Icon( "water_drop" )]
+/// <summary>Artificial Chaos P-1: stands where it is. Some shield themselves with their tentacles and are only open after an attack or a Chaos Spear.</summary>
+[Title( "Artificial Chaos P-1" ), Category( "Hedgehog Engine 2" ), Icon( "water_drop" )]
 public sealed class ChaosPillar : ChaosCreature
 {
 	bool Guards => P.Is( "chaospillarType", "Guard" );
@@ -154,8 +154,8 @@ public sealed class ChaosPillar : ChaosCreature
 	protected override void Interrupted() => Shielded = false;
 }
 
-/// <summary>Chaos Fly: a pillar that hovers. One kind splits into many small ones when somebody comes near.</summary>
-[Title( "Chaos Fly" ), Category( "Hedgehog Engine 2" ), Icon( "water_drop" )]
+/// <summary>Artificial Chaos P-100: the kind that hovers. One kind splits into many small ones when somebody comes near.</summary>
+[Title( "Artificial Chaos P-100" ), Category( "Hedgehog Engine 2" ), Icon( "water_drop" )]
 public sealed class ChaosFly : ChaosCreature
 {
 	protected override string FightChoice => P.Text( "chaosflyNormalAttackType" );
@@ -209,8 +209,8 @@ public sealed class ChaosFly : ChaosCreature
 	}
 }
 
-/// <summary>A small piece of a Chaos Fly: hops after someone and jumps at them.</summary>
-[Title( "Chaos Fly Cell" ), Category( "Hedgehog Engine 2" ), Icon( "water_drop" )]
+/// <summary>A small piece of an Artificial Chaos P-100: hops after someone and jumps at them.</summary>
+[Title( "Artificial Chaos Cell" ), Category( "Hedgehog Engine 2" ), Icon( "water_drop" )]
 public sealed class ChaosFlyCell : ChaosCreature
 {
 	protected override string FightChoice => "";

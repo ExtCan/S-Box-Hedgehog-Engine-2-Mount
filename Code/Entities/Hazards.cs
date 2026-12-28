@@ -2,7 +2,7 @@ using System;
 
 namespace HedgehogEngine2;
 
-/// <summary>Hurts whoever touches it: spikes, spiked balls, mines, damage volumes.</summary>
+/// <summary>Hurts whoever touches it: spikes, spiked balls, bombs, damage volumes.</summary>
 [Title( "Hazard" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "dangerous" )]
 public sealed class HazardGimmick : StageGimmick
 {
@@ -85,7 +85,7 @@ public sealed class SpikesGimmick : StageGimmick
 }
 
 /// <summary>A laser between two points that can go on and off.</summary>
-[Title( "Laser Fence" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "flash_on" )]
+[Title( "Laser Field" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "flash_on" )]
 public sealed class LaserGimmick : StageGimmick
 {
 	bool on = true, signalled;
@@ -118,7 +118,7 @@ public sealed class LaserGimmick : StageGimmick
 		if ( wanted != on )
 		{
 			on = wanted;
-			Show( on );
+			foreach ( var beam in GameObject.Children.Where( c => c.Name == "Laser" ) ) beam.Enabled = on;
 		}
 		if ( !on ) return;
 		foreach ( var who in Inside.ToArray() )

@@ -200,7 +200,14 @@ static class ObjectLooks
 				Add( "cmn_obj_thorn", part: "Spikes" ).Shape = paving;
 				break;
 			}
-			case "LaserFence": Add( cmn + "laserfence" ).Shape = FormattableString.Invariant( $"stretch RangeAdjust 2 {p.Number( "laserLength", 2 )}" ); break;
+			case "LaserFence":
+			{
+				// One model of the game, here as two: the beam goes on and off, its socket stays.
+				var length = FormattableString.Invariant( $"stretch RangeAdjust 2 {p.Number( "laserLength", 2 )}" );
+				Add( cmn + "laserfence" ).Shape = length + " _body";
+				Add( cmn + "laserfence", part: "Laser" ).Shape = length + " _laser";
+				break;
+			}
 			case "GuideLaserFence": Beacons( p, Add ); break;
 
 			case "Balloon":

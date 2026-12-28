@@ -7,23 +7,26 @@ namespace HedgehogEngine2;
 public abstract partial class He2Mount
 {
 	/// <summary>
-	/// The bodies the game has for its playable character: prefab, title, model. The menu shows the prefab's file name until it
-	/// has built it, so that has to tell him from the Shadow who only stands about.
+	/// The bodies the game has for its playable character: prefab, title, model, and whose moves he makes where his own files
+	/// have none. The menu shows the prefab's file name until it has built it, so that has to tell him from the one who only
+	/// stands about.
 	/// </summary>
-	static readonly (string Name, string Title, string Model)[] playable =
+	static IEnumerable<(string Name, string Title, string Model, string Moves)> Playable() =>
 	[
-		("play_as_shadow", "Shadow", "character/shadow/chr_shadow"),
-		("play_as_movie_shadow", "Movie Shadow", "dlc/dlcmov/character/movshadow/chr_movshadow"),
+		("play_as_shadow", "Shadow", "character/shadow/chr_shadow", ""),
+		("play_as_movie_shadow", "Movie Shadow", "dlc/dlcmov/character/movshadow/chr_movshadow", ""),
+		// He has a body, a ball and quills of his own, but only three clips: his limbs are Shadow's, bone for bone.
+		("play_as_terios", "Terios", "dlc/dlcddx/dlc_terios/chr_terios", "chr_shadow"),
 	];
 
 	partial void RegisterCharacters( MountContext context )
 	{
 		if ( Ident != "shadowgenerations" ) return;
-		foreach ( var (name, title, model) in playable )
+		foreach ( var (name, title, model, moves) in Playable() )
 		{
 			int cut = model.LastIndexOf( '/' );
 			if ( Library.Get( model[..cut] )?.Find( model[(cut + 1)..], "model" ) is null ) continue;
-			var loader = new CharacterPrefabLoader( title, model );
+			var loader = new CharacterPrefabLoader( title, model, moves );
 			// The spawn menu lists what a mount has by these tags: npc, weapon or item. Any other tag and nobody finds him.
 			loader.Tags.Add( "npc" );
 			context.Add( ResourceType.PrefabFile, $"entities/characters/{name}.prefab", loader );
@@ -38,10 +41,10 @@ public abstract partial class He2Mount
 }
 
 /// <summary>Builds a character to stand in the world and be played.</summary>
-sealed class CharacterPrefabLoader( string title, string character ) : ResourceLoader<He2Mount>
+sealed class CharacterPrefabLoader( string title, string character, string moves ) : ResourceLoader<He2Mount>
 {
 	/// <summary>Effects of moves he can't do here; reading them all ahead would only cost memory.</summary>
-	static readonly string[] elsewhere = ["dsurf", "dwing", "dameba", "dblow", "dslash", "skill", "rush", "boarding", "climb", "encircle", "parry", "waterf", "diveflame", "skier", "w09", "w1_"];
+	static readonly string[] elsewhere = ["dsurf", "dwing", "dameba", "dblow", "dslash", "skill", "rush", "boarding", "encircle", "parry", "waterf", "diveflame", "skier", "w09", "w1_"];
 
 	PrefabFile prefab;
 
@@ -54,7 +57,8 @@ sealed class CharacterPrefabLoader( string title, string character ) : ResourceL
 		if ( NpcFiles.Loaded( host, path ) is not { } model ) return null;
 		int cut = character.LastIndexOf( '/' );
 		var home = host.Library.Get( character[..cut] );
-		var names = new[] { character[(cut + 1)..], character[(cut + 1)..] + "_spin" }.Select( m => NpcFiles.Effects( host, home, m ) ).Where( f => f is not null )
+		var machine = moves.Length > 0 ? moves : character[(cut + 1)..];
+		var names = new[] { machine, machine + "_spin" }.Select( m => NpcFiles.Effects( host, home, m ) ).Where( f => f is not null )
 			.SelectMany( f => f.EmitterSets ).SelectMany( s => s.Emitters ).Select( e => e.EffectName ).Concat( ["ef_sd_cspear01", "ef_sd_cspear01_shot01", "ef_sd_cspear01_hit01", "ef_pl_hit01_atk01"] )
 			.Where( n => !string.IsNullOrEmpty( n ) && !elsewhere.Any( n.Contains ) && He2Effects.Exists( host, home, n ) ).Distinct().ToArray();
 		try { await He2Effects.Preload( host, home, names ); }
@@ -82,7 +86,7 @@ sealed class CharacterPrefabLoader( string title, string character ) : ResourceL
 		var renderer = shown.AddComponent<SkinnedModelRenderer>();
 		(renderer.Model, renderer.UseAnimGraph) = (model, false);
 		var motion = shown.AddComponent<HedgehogAnimator>();
-		(motion.Renderer, motion.StartWith) = (renderer, "STAND");
+		(motion.Renderer, motion.StartWith, motion.Machine, motion.Skeleton) = (renderer, "STAND", moves, moves);
 
 		var solid = root.AddComponent<CapsuleCollider>();
 		(solid.Radius, solid.Start, solid.End) = (0.3f * M, Vector3.Up * 0.3f * M, Vector3.Up * 0.9f * M);
@@ -91,7 +95,8 @@ sealed class CharacterPrefabLoader( string title, string character ) : ResourceL
 		mass.Locking = new PhysicsLock { Pitch = true, Roll = true };
 
 		var stand = root.AddComponent<CharacterStand>();
-		(stand.Title, stand.Game, stand.Character) = (title, host.Ident, character);
+		(stand.Title, stand.Game, stand.Character, stand.Moves) = (title, host.Ident, character, moves);
+		MenuPicture.Arrange( root, renderer );
 	}
 
 	protected override void Shutdown()

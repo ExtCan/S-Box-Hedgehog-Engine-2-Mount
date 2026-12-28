@@ -17,7 +17,7 @@ public sealed class FollowCamera : StageCamera
 	Vector3 direction, up;
 	CameraSpring distance, height, front, panning;
 	CameraSpring3 delay;
-	Vector3 anchor;
+	Vector3 rod;
 	Vector2 turning;
 	float brake, handsOff, battleHands;
 	CameraArm arm;
@@ -39,7 +39,7 @@ public sealed class FollowCamera : StageCamera
 		distance = new CameraSpring( settings["common.distance"] * Scale );
 		height = new CameraSpring( settings["common.targetUpOffset"] );
 		(front, panning, delay, turning, handsOff, battleHands, arm) = (default, default, new CameraSpring3( player.Position ), Vector2.Zero, 0, 0, default);
-		anchor = player.Position + back * distance.Value;
+		rod = back;
 		started = true;
 	}
 
@@ -138,15 +138,17 @@ public sealed class FollowCamera : StageCamera
 			elevation -= turning.Y * dt + player.Mouse.Y;
 		}
 
-		// The eye hangs on a rope behind the player: running towards it changes nothing until they have passed it.
-		var rope = anchor - player.Position;
-		float reach = MathF.Max( distance.Value, 0.5f );
-		if ( rope.Length() > reach ) anchor = player.Position + Vector3.Normalize( rope ) * reach;
-		if ( byHand || handsOff > 0 ) anchor = player.Position + direction * reach;
 
 		string part = state switch { CameraState.Dash => "dash.", CameraState.Loop => "loop.", CameraState.Surf => "surf.", CameraState.Battle => "battle.", _ => "common." };
 		var going = CameraMath.Normal( player.Velocity, player.Facing );
 		bool fast = state is CameraState.Dash or CameraState.Loop or CameraState.Surf, moving = player.Velocity.LengthSquared() > 1;
+
+		// A rod holds the eye off the player: it comes round behind one who runs past it or off, and only backs away from one who
+		// runs at it. If it came round then as well, "towards me" would turn with the picture and they would go in circles.
+		var step = CameraMath.Flat( player.Velocity, up ) * dt;
+		float pace = step.Length();
+		if ( pace > 1e-6f ) step *= 1 - MathF.Max( Vector3.Dot( step, rod ) / pace, 0 );
+		rod = byHand || handsOff > 0 || fast ? direction : CameraMath.Normal( CameraMath.Flat( rod, up ) * MathF.Max( MathF.Max( distance.Value, 0.5f ), 2 * step.Length() ) - step, direction );
 		if ( player.Opponent is { } opponent && state is CameraState.LockOn or CameraState.Battle )
 		{
 			if ( state == CameraState.LockOn || battleHands <= 0 )
@@ -175,7 +177,7 @@ public sealed class FollowCamera : StageCamera
 		}
 		else if ( handsOff <= 0 && moving )
 		{
-			var wanted = fast ? -going : anchor - player.Position;
+			var wanted = fast ? -going : rod;
 			if ( CameraMath.Flat( wanted, up ).LengthSquared() > 0.01f )
 				azimuth += CameraMath.AngleAbout( up, direction, wanted ) * CameraMath.RateWeight( s[part + "azimuthSensitivity"], dt );
 			// Up and down hill the camera looks along the slope.

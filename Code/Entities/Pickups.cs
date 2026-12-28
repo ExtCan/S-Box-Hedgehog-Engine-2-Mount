@@ -2,7 +2,7 @@ using System;
 
 namespace HedgehogEngine2;
 
-/// <summary>Rings, gears, clocks and other things that go to whoever touches them.</summary>
+/// <summary>Rings, keys, clocks and other things that go to whoever touches them.</summary>
 [Title( "Pickup" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "paid" )]
 public sealed class PickupGimmick : StageGimmick
 {
@@ -38,7 +38,8 @@ public sealed class PickupGimmick : StageGimmick
 		Hide();
 		who.Collect( Item, Amount );
 		StageSounds.Play( GameObject, Cue );
-		if ( Item == StageItem.Ring ) Effect( "ef_ob_ring_get01", y: ObjectLooks.RingHeight );
+		// A character of the game sparkles himself.
+		if ( Item == StageItem.Ring && who is not PlayableCharacter ) Effect( "ef_ob_ring_get01", y: ObjectLooks.RingHeight );
 		Fire();
 	}
 
@@ -170,7 +171,7 @@ public sealed class DroppedRing : Component
 			if ( beside.Distance( WorldPosition ) > reach || StageActor.Of( player.GameObject ) is not { } who ) continue;
 			who.Collect( StageItem.Ring, 1 );
 			StageSounds.Play( GameObject, "obj_ring" );
-			StageSounds.Effect( GameObject, "ef_ob_ring_get01" );
+			if ( who is not PlayableCharacter ) StageSounds.Effect( GameObject, "ef_ob_ring_get01" );
 			GameObject.Destroy();
 			return;
 		}

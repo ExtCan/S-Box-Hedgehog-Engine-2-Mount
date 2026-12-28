@@ -46,12 +46,18 @@ sealed class GameText
 /// <summary>What the game calls its stages.</summary>
 static class StageTitles
 {
-	/// <summary>"SPACE COLONY ARK ACT 1", challenges with their own name after it; the stage's code when it has none.</summary>
+	/// <summary>
+	/// "SPACE COLONY ARK ACT 1", in the capitals of the game's own labels. A challenge has its own name first and the stage
+	/// in brackets: map pickers cut long titles off, and all the runs of one stage would read the same. The stage's code
+	/// when the game has no name for it.
+	/// </summary>
 	public static string Of( StageRow row, GameText texts )
 	{
 		// Codes read w<world><kind><act><number>: a acts, b bosses (number 1: hard), c challenges, h hard challenges.
 		var code = row.Name;
 		if ( code.Length != 6 ) return code;
+		// The hub has no label, only sentences name it.
+		if ( code.StartsWith( "w09" ) ) return "White Space";
 		char kind = code[3], act = code[4], number = code[5];
 		var world = texts[code[..3] switch
 		{
@@ -68,17 +74,24 @@ static class StageTitles
 			"w20" => "COMMON_NEWDLC_STAGE_EXTRASTAGE_1",
 			_ => "",
 		}];
-		// The hub's name only occurs inside longer texts.
-		if ( code.StartsWith( "w09" ) ) return "WHITE SPACE";
 		if ( world is null ) return code;
 
-		var title = code.StartsWith( "w20" ) ? world : $"{world} {texts[$"COMMON_STAGE_ACT{act}"]}";
-		return kind switch
-		{
-			'b' => number == '1' ? $"{world} {texts["COMMON_STAGE_HARD"]}" : world,
-			'c' => $"{title}: {texts[code.StartsWith( "w20" ) ? $"CHALLENGE_NEWDLC_A{act}C{number}_TITLE" : $"CHALLENGE_Z{code[2]}A{act}C{number}_TITLE"]}",
-			'h' => $"{title}: {texts[$"CHALLENGE_Z{code[2]}A{act}C1_TITLE_HARD"]}",
-			_ => title,
-		};
+		var hard = texts["COMMON_STAGE_HARD"] ?? "(HARD)";
+		if ( kind == 'b' ) return number == '1' ? $"{world} {hard}" : world;
+
+		// The DLC's texts begin with "[Extra]" and leave out the space after it.
+		bool extra = code.StartsWith( "w20" );
+		var stage = extra ? Spaced( world ) : $"{world} {texts[$"COMMON_STAGE_ACT{act}"]}";
+		if ( kind is not ('c' or 'h') ) return stage;
+
+		var name = texts[$"CHALLENGE_{(extra ? "NEWDLC_" : $"Z{code[2]}")}A{act}C{number}_TITLE{(kind == 'h' ? "_HARD" : "")}"];
+		if ( name is null ) return $"{stage} {code}";
+		name = Spaced( name );
+		// The game writes it at the end, where it would be cut off.
+		if ( kind == 'h' ) name = $"{hard} {name.Replace( hard, "" ).Trim()}";
+		// Once is enough.
+		return $"{name} ({stage[(stage.IndexOf( ']' ) + 1)..].Trim()})";
 	}
+
+	static string Spaced( string title ) => title.Replace( "]", "] " ).Replace( "]  ", "] " );
 }

@@ -30,10 +30,10 @@ public sealed partial class PlayableCharacter
 		(hud.Fill, hud.Stroke) = (Gold, Stroke.None);
 		hud.Ring( new Vector2( box.Left + 32 * s, box.Center.y ), 8 * s, 12 * s );
 		Write( hud, $"{Rings}", 30 * s, number, new Rect( box.Left + 54 * s, box.Top, 80 * s, box.Height ) );
-		Bar( hud, "BOOST", motion.BoostGauge / ShadowMotion.BoostGaugeMax, Boosting ? Color.Lerp( Boost, Color.White, 0.35f ) : Boost, new Rect( box.Left + 140 * s, box.Top + 12 * s, 300 * s, 16 * s ), s );
+		Bar( hud, "Boost", motion.BoostGauge / ShadowMotion.BoostGaugeMax, Boosting ? Color.Lerp( Boost, Color.White, 0.35f ) : Boost, new Rect( box.Left + 140 * s, box.Top + 12 * s, 300 * s, 16 * s ), s );
 		float chaos = motion.ChaosGauge / motion.Rules.TimeStop.GaugeMax;
 		bool ready = chaos >= 1 || motion.TimeStopped;
-		Bar( hud, "CHAOS", chaos, ready ? Color.Lerp( Chaos, Color.White, 0.25f + 0.25f * MathF.Sin( RealTime.Now * 6 ) ) : Chaos, new Rect( box.Left + 140 * s, box.Top + 37 * s, 300 * s, 16 * s ), s );
+		Bar( hud, "Chaos Control", chaos, ready ? Color.Lerp( Chaos, Color.White, 0.25f + 0.25f * MathF.Sin( RealTime.Now * 6 ) ) : Chaos, new Rect( box.Left + 140 * s, box.Top + 37 * s, 300 * s, 16 * s ), s );
 
 		if ( appeared < HintTime ) Keys( hud, s, MathF.Min( 1, (HintTime - appeared) / 1.5f ) );
 	}
@@ -52,8 +52,8 @@ public sealed partial class PlayableCharacter
 
 	static void Bar( Painter hud, string name, float full, Color color, Rect at, float s )
 	{
-		Write( hud, name, 13 * s, Color.White.WithAlpha( 0.75f ), new Rect( at.Left, at.Top, 58 * s, at.Height ) );
-		at = new Rect( at.Left + 62 * s, at.Top + 3 * s, at.Width - 62 * s, at.Height - 6 * s );
+		Write( hud, name, 13 * s, Color.White.WithAlpha( 0.75f ), new Rect( at.Left, at.Top, 96 * s, at.Height ) );
+		at = new Rect( at.Left + 100 * s, at.Top + 3 * s, at.Width - 100 * s, at.Height - 6 * s );
 		Box( hud, at, Dim, at.Height / 2 );
 		if ( full > 0.01f ) Box( hud, new Rect( at.Left, at.Top, MathF.Max( at.Width * MathF.Min( full, 1 ), at.Height ), at.Height ), color, at.Height / 2 );
 	}
@@ -91,7 +91,7 @@ public sealed partial class PlayableCharacter
 	void Keys( Painter hud, float s, float alpha )
 	{
 		bool pad = Input.UsingController;
-		var lines = Controls.Select( c => (c.Title, pad ? c.Gamepad : c.Keyboard) ).Append( ("Be yourself again", pad ? LeaveActionGamepad : LeaveAction) ).ToList();
+		var lines = Controls.Select( c => (c.Title, pad ? c.Gamepad : c.Keyboard) ).Append( ("Change Back", pad ? LeaveActionGamepad : LeaveAction) ).ToList();
 		float row = 34 * s, left = 28 * s, top = screen.y / 2 - lines.Count * row / 2;
 		Box( hud, new Rect( left, top - 12 * s, 290 * s, lines.Count * row + 24 * s ), Back.WithAlpha( Back.a * alpha ), 14 * s );
 		foreach ( var (title, action) in lines )

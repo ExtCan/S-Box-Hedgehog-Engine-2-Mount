@@ -53,8 +53,8 @@ struct VS_INPUT
 {
 	float3 pos : POSITION < Semantic( None ); >;
 	float3 normal : NORMAL < Semantic( None ); >;
-	float4 uv : TEXCOORD0 < Semantic( None ); >;
-	float4 which : TEXCOORD1 < Semantic( None ); >;
+	float4 uv : TEXCOORD0 < Semantic( None ); >;      // z: the mesh's own opacity at this corner
+	float4 which : TEXCOORD1 < Semantic( None ); >;   // x: the particle's number; yzw: the mesh's own colour at this corner
 };
 
 struct PS_INPUT
@@ -70,6 +70,7 @@ struct PS_INPUT
 	float4 color4 : TEXCOORD7;
 	nointerpolation float4 misc : TEXCOORD8;   // emitter, next picture's share, opacity exponents
 	float fade : TEXCOORD9;
+	float3 tint : TEXCOORD10;
 };
 
 [shader( "vertex" )] PS_INPUT MainVs( const VS_INPUT v )
@@ -128,7 +129,8 @@ struct PS_INPUT
 	float fade = 1;
 	if ( e.Fade.y != 0 ) fade = saturate( (depth - e.Fade.x) * e.Fade.y );
 	if ( e.Fade.w != 0 ) fade = min( fade, saturate( (e.Fade.z - depth) * e.Fade.w ) );
-	o.fade = fade * fade;
+	o.fade = fade * fade * v.uv.z;
+	o.tint = v.which.yzw;
 	if ( fade <= 1e-6 ) o.vPositionPs = float4( 0, 0, -1, 1 );
 
 	float2 uv = v.uv.xy;
@@ -224,6 +226,24 @@ float CombineAlpha( float t, float a, float b, float4 how )
 	return lerp( multiplied, cut, how.w );
 }
 
+/// The picture behind, smoothed. The engine leaves its copy black where a particle covers only part of a pixel, so such pixels
+/// are left out one by one: mixed in, they would draw a dotted line along the edges of whatever bends. Black if there is nothing.
+float3 Behind( float2 uv )
+{
+	float2 size;
+	g_tFrameBufferCopyTexture.GetDimensions( size.x, size.y );
+	float2 at = uv * size - 0.5, corner = floor( at ), part = at - corner;
+	float4 sum = 0;
+	for ( int n = 0; n < 4; n++ )
+	{
+		float2 to = float2( n & 1, n >> 1 );
+		float3 read = g_tFrameBufferCopyTexture.Load( int3( clamp( corner + to, 0, size - 1 ), 0 ) ).rgb;
+		float2 share = lerp( 1 - part, part, to );
+		if ( any( read > 0 ) ) sum += float4( read, 1 ) * share.x * share.y;
+	}
+	return sum.w > 0.01 ? sum.rgb / sum.w : 0;
+}
+
 [shader( "pixel" )] float4 MainPs( PS_INPUT i, bool front : SV_IsFrontFace ) : SV_Target0
 {
 #if S_MODE_DEPTH == 1
@@ -261,8 +281,7 @@ float CombineAlpha( float t, float a, float b, float4 how )
 		for ( int n = 0; n < reads; n++ )
 		{
 			float2 from = clamp( at + shift * (reads == 1 ? 1 : steps[n]), halfTexel, 1.0 - halfTexel );
-			float3 read = g_tFrameBufferCopyTexture.SampleLevel( g_sBilinearClamp, from * g_vFrameBufferCopyRectangle.zw, 0 ).rgb;
-			// The engine leaves the copy black where a particle covers only part of a pixel
+			float3 read = Behind( from * g_vFrameBufferCopyRectangle.zw );
 			if ( !any( read > 0 ) ) continue;
 			behind += read;
 			good++;
@@ -299,7 +318,7 @@ float CombineAlpha( float t, float a, float b, float4 how )
 	}
 	if ( alpha <= e.Soft.w ) discard;
 
-	color = max( color, 0 );
+	color = max( color, 0 ) * i.tint;
 #if !D_SCREEN && D_BLEND != 2   // what is behind already has the light
 	color *= e.Light.x > 0 ? StageUnits.w : clamp( StageBrightness[0], StageUnits.x, StageUnits.y ) * StageUnits.z;
 #endif

@@ -3,8 +3,8 @@ using System;
 namespace HedgehogEngine2;
 
 /// <summary>One NPC of the spawn menu.</summary>
-/// <param name="Name">Name of the prefab.</param>
-/// <param name="Title">Name in the menu.</param>
+/// <param name="Name">What our code and saved scenes call it.</param>
+/// <param name="Title">Name in the menu: what the English texts of the Sonic games, or else those who play them, call it.</param>
 /// <param name="Group">Heading in the menu.</param>
 /// <param name="Archive">Archive with its files.</param>
 /// <param name="Model">Model in that archive.</param>
@@ -14,6 +14,9 @@ sealed record NpcKind( string Name, string Title, string Group, string Archive, 
 	/// <summary>State machine, when it isn't called like the model.</summary>
 	public string Machine { get => machine ?? Model; init => machine = value; }
 	readonly string machine;
+
+	/// <summary>Its prefab. The menu shows the file's name until it has built the entry, and with the picture at hand it never does.</summary>
+	public string File => $"entities/npcs/{Title.Replace( ' ', '_' )}.prefab";
 
 	/// <summary>File with its fixed values: archive and name.</summary>
 	public string Config { get; init; }
@@ -43,8 +46,8 @@ sealed record NpcKind( string Name, string Title, string Group, string Archive, 
 	/// <summary>Whose motions it uses when it has none of its own.</summary>
 	public string Skeleton { get; init; } = "";
 
-	/// <summary>Beginning of the states it passes the time with.</summary>
-	public string IdleActs { get; init; } = "idle_act";
+	/// <summary>How a character that is no enemy behaves.</summary>
+	public CharacterManner Manner { get; init; } = new();
 
 	/// <summary>More models it needs later, such as its rockets.</summary>
 	public string[] Extra { get; init; } = [];
@@ -96,24 +99,24 @@ static class NpcCatalogue
 			Extra = weapon == "enm_eggpawn_cannon" ? ["enemy/eggpawn/enm_eggpawn_cannon_missile.vmdl"] : [],
 		};
 		yield return Pawn( "eggpawn", "Egg Pawn", null, "pawnType=NORMAL" );
-		yield return Pawn( "eggpawn_lance", "Egg Pawn with lance", "enm_eggpawn_lance", "pawnType=LANCE" );
-		yield return Pawn( "eggpawn_cannon", "Egg Pawn with cannon", "enm_eggpawn_cannon", "pawnType=CANNON" );
+		yield return Pawn( "eggpawn_lance", "Egg Pawn (Spear)", "enm_eggpawn_lance", "pawnType=LANCE" );
+		yield return Pawn( "eggpawn_cannon", "Egg Pawn (Bazooka)", "enm_eggpawn_cannon", "pawnType=CANNON" );
 
 		NpcKind Beetle( string name, string title, string archive, string model, string type, string machine ) => new( name, title, Enemies, archive, model, typeof( Beetle ) )
 		{
 			Config = "enemy/monobeetle/enm_beetle", Class = "Beetle", Like = type, Stage = type switch { "beetleType=GUNBEETLE" => "w01a11", "beetleType=SPARKBEETLE" => "w01h21", _ => "w01a20" }, Machine = machine, Idle = "Idle_Loop", Body = "commonParams.collisionParam.blockCollisionParam",
 		};
-		yield return Beetle( "beetle", "Beetle", "enemy/monobeetle", "enm_monobeetle", "attackParam", "enm_monobeetle" );
+		yield return Beetle( "beetle", "Mono Beetle", "enemy/monobeetle", "enm_monobeetle", "attackParam", "enm_monobeetle" );
 		yield return Beetle( "beetle_spark", "Spark Beetle", "enemy/monobeetle", "enm_monobeetle", "beetleType=SPARKBEETLE", "enm_monobeetle" );
 		yield return Beetle( "beetle_gun", "Gun Beetle", "enemy/gunbeetle", "enm_gunbeetle", "beetleType=GUNBEETLE", "enm_gunbeetle" );
-		yield return Beetle( "beetle_doom", "Doom Beetle", "enemy/monobeetle", "enm_monobeetle_doom", "attackParam", "enm_monobeetle" );
+		yield return Beetle( "beetle_doom", "Corrupted Beetle", "enemy/monobeetle", "enm_monobeetle_doom", "attackParam", "enm_monobeetle" );
 
 		NpcKind Hunter( string name, string title, string model ) => new( name, title, Enemies, "enemy/gunhunter", model, typeof( GunHunter ) )
 		{
 			Config = "enemy/gunhunter/enm_gunhunter", Class = "GunHunter", Stage = "w01a11", Machine = "enm_gunhunter",
 		};
 		yield return Hunter( "gunhunter", "Gun Hunter", "enm_gunhunter" );
-		yield return Hunter( "gunhunter_doom", "Doom Gun Hunter", "enm_gunhunter_doom" );
+		yield return Hunter( "gunhunter_doom", "Corrupted Gun Hunter", "enm_gunhunter_doom" );
 
 		yield return new( "egggunner", "Egg Gunner", Enemies, "enemy/egggunner", "enm_egggunner", typeof( EggGunner ) )
 		{
@@ -130,42 +133,42 @@ static class NpcCatalogue
 			Extra = type == "Cannon" ? ["enemy/eggflappercan/enm_eggflappercan_missile.vmdl"] : [],
 		};
 		yield return Flapper( "eggflapper", "Egg Flapper", "eggflapper", "Normal" );
-		yield return Flapper( "eggflapper_cannon", "Egg Flapper with cannon", "eggflappercan", "Cannon" ) with { Stage = "w00r08" };
-		yield return Flapper( "eggflapper_needle", "Egg Flapper with spikes", "eggflapperndl", "Needle" );
-		yield return Flapper( "eggflapper_thunder", "Egg Flapper with lightning", "eggflappertnd", "Thunder" );
+		yield return Flapper( "eggflapper_cannon", "Cannon Flapper", "eggflappercan", "Cannon" ) with { Stage = "w00r08" };
+		yield return Flapper( "eggflapper_needle", "Needle Flapper", "eggflapperndl", "Needle" );
+		yield return Flapper( "eggflapper_thunder", "Laser Flapper", "eggflappertnd", "Thunder" );
 
 		NpcKind Small( string name, string title, string archive, string model, Type type, string config, string from, string stage ) => new( name, title, Enemies, $"enemy/{archive}", model, type )
 		{
 			Config = $"enemy/{archive}/{config}", Class = from, Stage = stage, Machine = $"enm_{archive}",
 		};
 		yield return Small( "eggflyer", "Egg Flyer", "eggflyer", "enm_eggflyer", typeof( EggFlyer ), "enm_eggflyer", "EggFlyer", "w00r08" );
-		yield return Small( "twister", "Twister", "twister", "enm_twister", typeof( Twister ), "enm_twister", "Twister", "w05c22" ) with { Floats = true };
-		yield return Small( "beeton", "Beeton", "beetonfc", "enm_beetonfc01", typeof( Beeton ), "enemybeetonfc", "BeetonFC", "w04a10" );
-		yield return Small( "eggpawn_gun", "Egg Pawn with gun", "eggpawnfc", "enm_eggpawnfc01", typeof( EggPawnGun ), "eggpawnfc", "EggpawnFc", "w04a10" ) with { Like = "shotType=SHOT_ONE_HAND" };
-		yield return Small( "eggpawn_guns", "Egg Pawn with two guns", "eggpawnfc", "enm_eggpawnfc02", typeof( EggPawnGun ), "eggpawnfc", "EggpawnFc", "w04a10" ) with { Like = "shotType=SHOT_BOTH_HANDS" };
+		yield return Small( "twister", "Cyclone", "twister", "enm_twister", typeof( Twister ), "enm_twister", "Twister", "w05c22" ) with { Floats = true };
+		yield return Small( "beeton", "Buzz Bomber", "beetonfc", "enm_beetonfc01", typeof( Beeton ), "enemybeetonfc", "BeetonFC", "w04a10" );
+		yield return Small( "eggpawn_gun", "Egg Pawn (Gun)", "eggpawnfc", "enm_eggpawnfc01", typeof( EggPawnGun ), "eggpawnfc", "EggpawnFc", "w04a10" ) with { Like = "shotType=SHOT_ONE_HAND" };
+		yield return Small( "eggpawn_guns", "Egg Pawn (2 Guns)", "eggpawnfc", "enm_eggpawnfc02", typeof( EggPawnGun ), "eggpawnfc", "EggpawnFc", "w04a10" ) with { Like = "shotType=SHOT_BOTH_HANDS" };
 		yield return Small( "eggtank", "Egg Tank", "eggtankfc", "enm_eggtankfc", typeof( EggTank ), "enm_eggtankfc", "EggTank", "w04a10" ) with { Extra = ["enemy/eggtankfc/enm_eggtankfc_bullet.vmdl"] };
-		yield return Small( "motora", "Motora", "motorafc", "enm_motorafc", typeof( Motora ), "enm_motorafc", "Motora", "w04a20" );
+		yield return Small( "motora", "Moto Bug", "motorafc", "enm_motorafc", typeof( Motora ), "enm_motorafc", "Motora", "w04a20" );
 		yield return Small( "eggguardian", "Egg Guardian", "eggguardian", "enm_eggguardian", typeof( EggGuardian ), "enm_eggguardian", "EggGuardian", "w03a10" ) with
 		{
 			Idle = "IDLE", Extra = ["enemy/eggguardian/enm_eggguardian_punch_l.vmdl", "enemy/eggguardian/enm_eggguardian_punch_r.vmdl"],
 		};
 		yield return Small( "rhinoliner", "Rhinoliner", "rhinoliner", "enm_rhinoliner", typeof( Rhinoliner ), "enm_rhinoliner", "Rhinoliner", "w02a10" ) with { Extra = ["enemy/rhinoliner/enm_rhinoliner_bomb.vmdl"] };
 
-		yield return Small( "chaospillar", "Chaos Pillar", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01c11" ) with { Like = "chaospillarType=Normal" };
-		yield return Small( "chaospillar_guard", "Chaos Pillar with shield", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01h11" ) with { Like = "chaospillarType=Guard" };
-		yield return Small( "chaosfly", "Chaos Fly", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w01h11" ) with { Like = "chaosflyType=Normal", Body = "bodyCollisionParam.blockCollisionParam" };
-		yield return Small( "chaosfly_split", "Chaos Fly that splits", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w00r08" ) with { Like = "chaosflyType=Division", Body = "bodyCollisionParam.blockCollisionParam" };
-		yield return Small( "chaosflycell", "Chaos Fly Cell", "chaosflycell", "enm_chaosflycell", typeof( ChaosFlyCell ), "", "Chaosflycell", "w00r08" ) with { Config = "enemy/chaosfly/enm_chaosfly", Body = "cellCollisionParam.blockCollisionParam" };
+		yield return Small( "chaospillar", "P-1 Artificial Chaos", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01c11" ) with { Like = "chaospillarType=Normal" };
+		yield return Small( "chaospillar_guard", "Shielded Artificial Chaos", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01h11" ) with { Like = "chaospillarType=Guard" };
+		yield return Small( "chaosfly", "P-100 Artificial Chaos", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w01h11" ) with { Like = "chaosflyType=Normal", Body = "bodyCollisionParam.blockCollisionParam" };
+		yield return Small( "chaosfly_split", "Splitting Artificial Chaos", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w00r08" ) with { Like = "chaosflyType=Division", Body = "bodyCollisionParam.blockCollisionParam" };
+		yield return Small( "chaosflycell", "Cell (Artificial Chaos)", "chaosflycell", "enm_chaosflycell", typeof( ChaosFlyCell ), "", "Chaosflycell", "w00r08" ) with { Config = "enemy/chaosfly/enm_chaosfly", Body = "cellCollisionParam.blockCollisionParam" };
 
-		yield return Small( "doom_soldier", "Doom Soldier", "dsoldier", "enm_dsoldier", typeof( DoomSoldier ), "enm_dsoldier", "Soldier", "w01h21" ) with { Idle = "IDLE", Weapon = "enemy/dsoldier/enm_dsoldier_sword.vmdl", WeaponBone = "Cos_Weapon_R" };
-		yield return Small( "doom_comet", "Doom Comet", "dcomet", "enm_dcomet", typeof( DoomComet ), "enm_dcomet", "Comet", "w01h21" ) with { Idle = "IDLE" };
-		yield return Small( "doom_salvo", "Doom Salvo", "dsalvo", "enm_dsalvo", typeof( DoomSalvo ), "enm_dsalvo", "Salvo", "w03a10" ) with { Idle = "IDLE", Floats = true };
-		yield return Small( "doom_flash", "Doom Flash", "dflash", "enm_dflash", typeof( DoomFlash ), "enm_dflash", "Flash", "w04a10" ) with { Idle = "IDLE", Extra = ["enemy/dflash/enm_dflashfake.vmdl"] };
-		yield return Small( "doom_core", "Doom Core", "dcore", "enm_dcore", typeof( DoomCore ), "enm_dcore", "CoreMacho", "w06a20" ) with { Idle = "IDLE" };
+		yield return Small( "doom_soldier", "Black Warrior", "dsoldier", "enm_dsoldier", typeof( DoomSoldier ), "enm_dsoldier", "Soldier", "w01h21" ) with { Idle = "IDLE", Weapon = "enemy/dsoldier/enm_dsoldier_sword.vmdl", WeaponBone = "Cos_Weapon_R" };
+		yield return Small( "doom_comet", "Black Wall", "dcomet", "enm_dcomet", typeof( DoomComet ), "enm_dcomet", "Comet", "w01h21" ) with { Idle = "IDLE" };
+		yield return Small( "doom_salvo", "Black Salvo", "dsalvo", "enm_dsalvo", typeof( DoomSalvo ), "enm_dsalvo", "Salvo", "w03a10" ) with { Idle = "IDLE", Floats = true };
+		yield return Small( "doom_flash", "Black Flash", "dflash", "enm_dflash", typeof( DoomFlash ), "enm_dflash", "Flash", "w04a10" ) with { Idle = "IDLE", Extra = ["enemy/dflash/enm_dflashfake.vmdl"] };
+		yield return Small( "doom_core", "Black Macho Core", "dcore", "enm_dcore", typeof( DoomCore ), "enm_dcore", "CoreMacho", "w06a20" ) with { Idle = "IDLE" };
 		yield return Small( "doomseye", "Doom's Eye", "doomseye", "enm_doomseye", typeof( DoomsEye ), "", "DoomsEye", "w02a10" ) with { Config = null, Idle = "IDLE", Solid = (1, 0, 0) };
 
-		yield return Small( "man", "Man", "man", "enm_man01", typeof( Man ), "enm_man", "Man", "w05a10" ) with { Like = "type=Normal", Machine = "enm_man01", Idle = "Idling", Short = "man01", Solid = (0.45f, 1.3f, 1.1f) };
-		yield return Small( "man_red", "Red Man", "man", "enm_man02", typeof( Man ), "enm_man", "Man", "w05a10" ) with { Like = "type=Red", Machine = "enm_man01", Idle = "Idling", Short = "man01", Solid = (0.45f, 1.3f, 1.1f) };
+		yield return Small( "man", "Soldier", "man", "enm_man01", typeof( Man ), "enm_man", "Man", "w05a10" ) with { Like = "type=Normal", Machine = "enm_man01", Idle = "Idling", Short = "man01", Solid = (0.45f, 1.3f, 1.1f) };
+		yield return Small( "man_red", "Red Soldier", "man", "enm_man02", typeof( Man ), "enm_man", "Man", "w05a10" ) with { Like = "type=Red", Machine = "enm_man01", Idle = "Idling", Short = "man01", Solid = (0.45f, 1.3f, 1.1f) };
 
 		// Of the DLC that follows the film
 		NpcKind Helicopter( string size, string title, float radius, string from ) => new( $"gunhelicopter{size}", title, Enemies, $"dlc/dlcmov/enemy/gunhelicopter{size}", $"enm_gunhelicopter{size}", typeof( GunHelicopter ) )
@@ -186,9 +189,9 @@ static class NpcCatalogue
 		yield return Boss( "biolizard", "Biolizard", "biolizard", "Biolizard", 160, 9, 0, 10 );
 		yield return Boss( "metaloverload", "Metal Overlord", "metaloverload", "Metaloverload", 1100, 7, 0, 0 );
 		yield return Boss( "mephiles", "Mephiles", "mephiles", "Mephiles", 1200, 0.35f, 0.5f, 0.6f );
-		yield return Boss( "mephilesdemon", "Mephiles the giant", "mephiles", null, 1200, 6, 8, 10 );
-		yield return Boss( "mephilesmini", "Mephiles' creature", "mephiles", null, 1, 0.35f, 0.3f, 0.5f );
-		yield return Boss( "perfectblackdoom", "Perfect Black Doom", "perfectblackdoom", "Perfectblackdoom", 590, 9, 10, 0 );
+		yield return Boss( "mephilesdemon", "Monstrous Mephiles", "mephiles", null, 1200, 6, 8, 10 );
+		yield return Boss( "mephilesmini", "Mephiles' Shadow", "mephiles", null, 1, 0.35f, 0.3f, 0.5f );
+		yield return Boss( "perfectblackdoom", "Neo Devil Doom", "perfectblackdoom", "Perfectblackdoom", 590, 9, 10, 0 );
 		yield return Boss( "devildoom", "Devil Doom", "devildoom", null, 650, 7, 10, 0 );
 	}
 
@@ -202,10 +205,28 @@ static class NpcCatalogue
 		yield return Friend( "big", "Big", "bg" );
 		yield return Friend( "orbot", "Orbot", "or" );
 		yield return Friend( "cubot", "Cubot", "cu" );
-		yield return Friend( "shadow", "Shadow", "sd" ) with { Idle = "STAND", IdleActs = "IDLE_ACT0" };
-		// Two that the game only shows in its films or standing still: they borrow what Shadow does.
-		yield return Friend( "sonic", "Sonic", null ) with { Machine = "chr_shadow", Skeleton = "chr_shadow", Idle = "STAND", IdleActs = "IDLE_ACT0" };
-		yield return new( "movshadow", "Shadow of the film", Characters, "dlc/dlcmov/character/movshadow", "chr_movshadow", typeof( FriendlyCharacter ) ) { Idle = "STAND", IdleActs = "IDLE_ACT0" };
-		yield return new( "terios", "Terios", Characters, "dlc/dlcddx/dlc_terios", "chr_terios", typeof( FriendlyCharacter ) ) { Machine = "chr_shadow", Skeleton = "chr_shadow", Idle = "STAND", IdleActs = "IDLE_ACT0" };
+		// He hears people out with his arms crossed. The machine has gestures for him too, but those are Sonic's.
+		var shadow = new CharacterManner
+		{
+			Acts = ["IDLE_ACT00", "IDLE_ACT01", "IDLE_ACT02"], Speech = ("WS_TALK_HEAR_START", "WS_TALK_HEAR_LOOP", "WS_TALK_HEAR_END"), Gestures = [], Flinch = "BATTLE_DAMAGE",
+			Mouth = "ev_talk01_loop",
+		};
+		yield return Friend( "shadow", "Shadow", "sd" ) with { Idle = "STAND", Manner = shadow };
+		// This half of the game has clips of Sonic but no state machine and no voice: they are in Shadow's archive, under his name.
+		yield return Friend( "sonic", "Sonic", null ) with
+		{
+			Machine = "none", Skeleton = "chr_shadow", Idle = "rot_idle_loop_01", Manner = new()
+			{
+				Acts = ["idle_act06", "idle_act07", "idle_act08_sv", "idle_act09_sv"], Speech = ("ev_hear01_start", "ev_hear01_loop", "ev_hear01_end"), Gestures = ["ev_yes", "ev_no"], Flinch = "s_damage",
+			},
+		};
+		// In his machine the states for listening are empty, but Shadow's clips fit him too.
+		yield return new( "movshadow", "Movie Shadow", Characters, "dlc/dlcmov/character/movshadow", "chr_movshadow", typeof( FriendlyCharacter ) )
+		{
+			Idle = "STAND", Voice = "vo_z20_{0:000}_sd_dlc", VoiceNumbers = (100, 740, 10),
+			Manner = shadow with { Speech = ("chr_shadow@ws_talk_hear_start", "chr_shadow@ws_talk_hear_loop", "chr_shadow@ws_talk_hear_end"), Flinch = "chr_shadow@s_damage", Mouth = "dlc/dlcmov/event/scene/mov_res_d_010/chr_movshadow@result_d_start" },
+		};
+		// His own machine is empty: he moves as Shadow does.
+		yield return new( "terios", "Terios", Characters, "dlc/dlcddx/dlc_terios", "chr_terios", typeof( FriendlyCharacter ) ) { Machine = "chr_shadow", Skeleton = "chr_shadow", Idle = "STAND", Manner = shadow };
 	}
 }

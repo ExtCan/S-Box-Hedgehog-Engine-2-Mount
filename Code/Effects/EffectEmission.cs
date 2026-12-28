@@ -142,6 +142,8 @@ static class EffectForces
 		foreach ( var field in emitter.Definition.Particle.Fields )
 		{
 			if ( !field.Enabled ) continue;
+			// On the graphics card the game has these four only.
+			if ( emitter.OnCard && field.Type is not (FieldType.Gravity or FieldType.Speed or FieldType.Vortex or FieldType.Fluctuation) ) continue;
 			if ( field.Type == FieldType.Fluctuation )
 			{
 				Fluctuate( emitter, p, field, ref alpha, ref size );
@@ -155,17 +157,17 @@ static class EffectForces
 		}
 	}
 
-	/// <summary>A setting of a field: its curve where it has one, else the fixed value.</summary>
+	/// <summary>A setting of a field: its curve where it has one, else the fixed value. On the card always that.</summary>
 	static float Settings( EmitterState emitter, ParticleState p, EffectField f, int slot, float fixedValue )
 	{
-		var curve = f.Curves is { } all && slot < all.Length ? all[slot] : null;
+		var curve = f.Curves is { } all && slot < all.Length && !emitter.OnCard ? all[slot] : null;
 		return curve is not { Tracks.Length: > 0 } ? fixedValue
 			: curve.Evaluate( 0, curve.Frame( curve.UseEmitterTime ? emitter.Age : p.Age, p.Lifetime ), p.Seed + 900, fixedValue );
 	}
 
 	static Vector3 Settings( EmitterState emitter, ParticleState p, EffectField f, int slot, Vector3 fixedValue )
 	{
-		var curve = f.Curves is { } all && slot < all.Length ? all[slot] : null;
+		var curve = f.Curves is { } all && slot < all.Length && !emitter.OnCard ? all[slot] : null;
 		return curve is not { Tracks.Length: > 0 } ? fixedValue
 			: EmitterState.Three( curve, curve.UseEmitterTime ? emitter.Age : p.Age, p.Lifetime, p.Seed + 910, 0, fixedValue );
 	}

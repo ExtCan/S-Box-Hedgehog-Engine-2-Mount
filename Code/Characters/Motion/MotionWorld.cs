@@ -41,6 +41,10 @@ public struct SurfaceHit
 	public GroundFlags Flags;
 	/// <summary>Velocity of the thing that was hit, for lifts and trains.</summary>
 	public Vector3 Velocity;
+	/// <summary>Set when the sphere only met the edge of a step, a kerb or the like: the direction of the ground up there.</summary>
+	public Vector3 Rim;
+	/// <summary>Where a thing the sphere is in drives it (overlaps only): the way it moves, or away from its middle.</summary>
+	public Vector3 Drive;
 }
 
 /// <summary>A place on a path: forward along it, up away from it.</summary>
@@ -78,6 +82,14 @@ public interface IMotionWorld
 	IMotionPath Rail( Vector3 position, float reach, out float distance );
 	/// <summary>Everything that can be aimed for within reach. Adds to the list.</summary>
 	void Targets( Vector3 position, float reach, List<MotionTarget> targets );
+	/// <summary>Whether something solid stands between a place and a target. The target's own body doesn't, where it is known.</summary>
+	bool Hides( Vector3 from, in MotionTarget target )
+	{
+		float far = Vector3.Distance( from, target.Position );
+		return Sweep( from, target.Position, 0.1f, out var hit ) && hit.Fraction * far < far - 1;
+	}
+	/// <summary>Whether a sphere touches a target's body, where that is known.</summary>
+	bool Touches( Vector3 centre, float radius, in MotionTarget target ) => false;
 }
 
 /// <summary>Buttons by what they do.</summary>
@@ -105,6 +117,8 @@ public struct MotionInput
 	public Vector3 Stick;
 	/// <summary>Everything held down right now; presses are found by comparing with the step before.</summary>
 	public MotionButtons Held;
+	/// <summary>Where the camera looks: left and right mean what the player sees. Without it, it looks from behind him.</summary>
+	public Vector3 View;
 }
 
 public enum MotionEventKind

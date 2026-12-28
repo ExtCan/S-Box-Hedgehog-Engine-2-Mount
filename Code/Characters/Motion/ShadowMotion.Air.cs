@@ -11,13 +11,17 @@ public sealed partial class ShadowMotion
 	const float HomingReach = 25, HomingAngle = 60;
 	/// <summary>Longest flight at a target, and how long he flies on when it is gone (from the game's program).</summary>
 	const float HomingTime = 1, HomingLostTime = 0.3f, HomingStop = 0.1f;
+	/// <summary>How long he is gone before he comes at somebody he hits.</summary>
+	const float WarpTime = 0.1f;
+	/// <summary>How far from the middle of his body an attack reaches: a little more than the body itself.</summary>
+	public const float AttackReach = 0.75f;
 
 	readonly List<MotionTarget> targets = new();
 
 	float jumpForce, jumpAdd, jumpAddTime, airSpeed, stompAccel, dropped, wallEnergy, wallTime;
 	Vector3 jumpAxis, wallNormal;
 	MotionTarget homing;
-	bool holding, weakBounce, ballShown;
+	bool holding, weakBounce, ballShown, skims;
 	int airPhase;
 
 	/// <summary>What can begin in the air. True if something did.</summary>
@@ -27,7 +31,7 @@ public sealed partial class ShadowMotion
 		{
 			if ( FindTarget( out homing ) )
 			{
-				Boosting = false;
+				Boosting = skims = false;
 				Enter( MoveState.Homing, "JUMP_BALL", "sd_homing" );
 				return true;
 			}
@@ -54,7 +58,7 @@ public sealed partial class ShadowMotion
 			Boosting = false;
 			stompAccel = rules.Stomp.InitialAccele;
 			Velocity = -WorldUp * rules.Stomp.InitialSpeed;
-			Enter( MoveState.Stomp, "STOMPING_START", "sd_stomping_start" );
+			Enter( MoveState.Stomp, "STOMPING", "sd_stomping_start" );
 			return true;
 		}
 		if ( !airBoostUsed && BoostGauge > 0 && Pressed( MotionButtons.Boost ) )
@@ -280,7 +284,7 @@ public sealed partial class ShadowMotion
 			// Estimated: how the game weighs near against straight ahead isn't readable.
 			float score = far * (1 + angle / width);
 			if ( angle > width || score >= least ) continue;
-			if ( world.Sweep( centre, target.Position, 0.1f, out var hit ) && hit.Fraction * far < far - 1 ) continue;
+			if ( world.Hides( centre, target ) ) continue;
 			(best, least) = (target, score);
 		}
 		return least < float.MaxValue;
@@ -304,6 +308,17 @@ public sealed partial class ShadowMotion
 			if ( at >= 0 ) homing = targets[at];
 			else (homing.Id, dropped) = (null, StateTime);
 		}
+		if ( AtTarget() )
+		{
+			HitTarget();
+			return;
+		}
+		// Things that catch him, such as springs, he reaches as a ball and at once.
+		if ( homing.Id is not null && !homing.TakesOver && StateTime < WarpTime )
+		{
+			Velocity = Vector3.Zero;
+			return;
+		}
 		float speed = rules.Homing.Speed;
 		if ( homing.Id is null )
 		{
@@ -319,7 +334,7 @@ public sealed partial class ShadowMotion
 			float far = way.Length();
 			var level = Flat( way, WorldUp );
 			if ( level.LengthSquared() > 0.01f ) heading = Vector3.Normalize( level );
-			Velocity = Unit( way, heading ) * speed;
+			Velocity = Unit( skims ? Flat( way, groundNormal ) : way, heading ) * speed;
 			if ( far <= speed * dt + HomingStop )
 			{
 				centre += Unit( way, heading ) * MathF.Max( far - HomingStop, 0 );
@@ -327,14 +342,19 @@ public sealed partial class ShadowMotion
 				return;
 			}
 		}
-		if ( MoveInAir( dt ) )
-		{
-			if ( homing.Id is not null && Vector3.Distance( homing.Position, centre ) < Radius * 2 ) HitTarget();
-			else BackToGround( "LANDING" );
-		}
-		else if ( homing.Id is not null && touchedWall && Vector3.Distance( homing.Position, centre ) < Radius * 2 ) HitTarget();
+		bool landed = MoveInAir( dt );
+		if ( AtTarget() || homing.Id is not null && (landed || touchedWall) && Vector3.Distance( homing.Position, centre ) < Radius * 2 ) HitTarget();
+		// Somebody low is reached along the ground before them. Estimated: what the game does there isn't readable.
+		else if ( landed && homing.Id is not null && StateTime < HomingTime ) (skims, Grounded) = (true, false);
+		else if ( landed ) BackToGround( "LANDING" );
 		else if ( StateTime >= HomingTime ) Enter( MoveState.Fall, "FALL" );
 	}
+
+	/// <summary>
+	/// Touching its body is the hit: he never gets to the middle of a wide one, and one that runs at him is there early. What
+	/// throws him itself, such as a spring, he has to reach.
+	/// </summary>
+	bool AtTarget() => homing.Id is not null && !homing.TakesOver && world.Touches( centre, AttackReach, homing );
 
 	void HitTarget()
 	{
@@ -447,6 +467,22 @@ public sealed partial class ShadowMotion
 		bool still = world.Sweep( centre, centre - wallNormal * 0.3f, Radius, out var hit ) && (hit.Flags & GroundFlags.WallJump) != 0;
 		bool low = world.Sweep( centre, centre - WorldUp * rule.FallGroundDistance, Radius * 0.9f, out _ );
 		if ( !still || low || StateTime >= rule.MaxTime ) Enter( MoveState.Fall, "FALL" );
+	}
+
+	/// <summary>Off a ladder the way he leaves a wall.</summary>
+	public void KickOff( Vector3 away )
+	{
+		wallNormal = away;
+		KickOff();
+	}
+
+	/// <summary>Up over an edge that is this much higher than his feet, and on at a jog.</summary>
+	public void Vault( float height, Vector3 ahead )
+	{
+		Grounded = false;
+		heading = Unit( Flat( ahead, WorldUp ), heading );
+		Velocity = WorldUp * MathF.Sqrt( 2 * AirGravity * MathF.Max( height, 0 ) ) + heading * rules.Jog.StartSpeed;
+		Enter( MoveState.Fall, "FALL" );
 	}
 
 	void KickOff()

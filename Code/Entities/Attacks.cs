@@ -287,7 +287,7 @@ public sealed class FlamesGimmick : StageGimmick
 /// A shell of the great battle over Sunset Heights: follows its path, and where it strikes, the picture shakes, things
 /// break and other objects are told.
 /// </summary>
-[Title( "Shell" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "crisis_alert" )]
+[Title( "Artillery Shell" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "crisis_alert" )]
 public sealed class ShellGimmick : StageGimmick
 {
 	StagePath path;

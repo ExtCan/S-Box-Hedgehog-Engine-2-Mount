@@ -1,5 +1,6 @@
 using System;
 using HedgehogEngine2.Formats.Animation;
+using HedgehogEngine2.Formats.AnimGraph;
 
 namespace HedgehogEngine2;
 
@@ -50,56 +51,103 @@ sealed class He2Pose
 	}
 }
 
+/// <summary>How someone stands when nothing happens: the clip for it in the model, and where the bones are when it begins, in model space.</summary>
+sealed record RestingPose( string Clip, IReadOnlyDictionary<string, Transform> Bones );
+
 /// <summary>
-/// One idle clip stored in the model itself, for renderers without <see cref="HedgehogAnimator"/>: switch their anim graph off
-/// and choose it as their sequence. All other clips are played by the animator.
+/// The idle clip stored in the model itself, for renderers without <see cref="HedgehogAnimator"/>: switch their anim graph off
+/// and choose it as their sequence. All other clips are played by the animator. A model that several kinds of enemy share has
+/// the idle clip of each.
 /// </summary>
 sealed class He2StockClip
 {
 	const int FrameRate = 30, MaxFrames = 150;
 
-	string name;
-	float rate;
-	readonly List<Transform[]> frames = new();
+	readonly List<(string Name, float Rate, List<Transform[]> Frames)> clips = new();
 
 	/// <summary>The idle clip of a model, or null when it has none.</summary>
 	public static He2StockClip Of( He2Mount mount, Formats.PacEntry entry, He2Geometry geometry )
 	{
 		if ( geometry.Bones.Count < 2 ) return null;
-		var library = mount.Motion;
-		if ( library.Find( entry.Archive.Key, entry.Name, "none" ) is not { } source ) return null;
-		if ( IdleClips.Resting( library.ClipNames( source ) ) is not { } name ) return null;
-		name = $"{source.SkeletonName}@{name}";
-		if ( mount.Library.Resolve( source.Home, name, "anm.pxd" ) is not { } file || library.Read( source, file, name ).File is not { } clip ) return null;
-
 		var index = new Dictionary<string, int>();
 		foreach ( var bone in geometry.Bones ) index[bone.Name] = index.Count;
-		var fit = new He2Pose( source.Rig.Skeleton, geometry.Bones.Select( b => (b.Name, b.Parent is null ? -1 : index[b.Parent], new Transform( b.Position, b.Rotation )) ).ToList() );
-		if ( !fit.Fits ) return null;
+		var bones = geometry.Bones.Select( b => (b.Name, b.Parent is null ? -1 : index[b.Parent], new Transform( b.Position, b.Rotation )) ).ToList();
 
-		var result = new He2StockClip { name = name.Split( '@' )[1] };
+		var result = new He2StockClip();
+		var (archive, model) = (entry.Archive.Key, entry.Name);
+		foreach ( var kind in NpcCatalogue.All.Where( k => k.Archive.Equals( archive, StringComparison.OrdinalIgnoreCase ) && k.Model.Equals( model, StringComparison.OrdinalIgnoreCase ) ).DefaultIfEmpty() )
+			if ( Resting( mount, archive, model, kind ) is var (source, clip) && result.clips.All( c => c.Name != NameOf( clip ) ) ) result.Add( mount, source, clip, bones );
+		return result.clips.Count > 0 ? result : null;
+	}
+
+	/// <summary>How a character or enemy stands with its idle clip, or null when it has none. Any thread.</summary>
+	public static RestingPose Of( He2Mount mount, NpcKind kind )
+	{
+		if ( Resting( mount, kind.Archive, kind.Model, kind ) is not var (source, name) || Read( mount, source, name ) is not { } clip ) return null;
+		var bones = new Dictionary<string, Transform>();
+		var pose = At( source, clip, new AnimationSampler( clip.File ), 0 );
+		// Those a clip hides are shrunk to nothing.
+		for ( int i = 0; i < pose.Length; i++ ) if ( pose[i].Scale.Length() > 0.01f ) bones[source.Rig.Skeleton.Names[i]] = He2Space.Transform( pose[i].Position, pose[i].Rotation );
+		return new RestingPose( NameOf( name ), bones );
+	}
+
+	static string NameOf( string clip ) => clip.Split( '@' )[1];
+
+	/// <summary>The clip a model stands about with. Characters and enemies may have it from somebody else, and name a state instead of a clip.</summary>
+	static (MotionSource Source, string Clip)? Resting( He2Mount mount, string archive, string model, NpcKind kind )
+	{
+		var library = mount.Motion;
+		if ( library.Find( archive, model, kind is null ? "none" : kind.Machine, kind?.Skeleton ) is not { } source ) return null;
+		string name = null;
+		// Of a state that leans to either side the middle one.
+		if ( kind is not null && source.Machine?.FindState( kind.Idle ) is { } state && source.Machine.StateClips( state ) is { Count: > 0 } played ) name = source.Machine.Clips[played[(played.Count - 1) / 2]].ResourceName;
+		else if ( kind is not null && library.Has( source, kind.Idle ) ) name = kind.Idle;
+		name ??= IdleClips.Resting( library.ClipNames( source ) );
+		if ( name is null ) return null;
+		return (source, name.Contains( '@' ) ? name : $"{source.SkeletonName}@{name}");
+	}
+
+	void Add( He2Mount mount, MotionSource source, string name, List<(string, int, Transform)> bones )
+	{
+		if ( Read( mount, source, name ) is not { } made ) return;
+		var clip = made.File;
+		var fit = new He2Pose( source.Rig.Skeleton, bones );
+		if ( !fit.Fits ) return;
 		int count = Math.Clamp( (int)MathF.Round( clip.Duration * FrameRate ), 1, MaxFrames );
 		// A long clip gets fewer frames a second, never a shorter pass: it loops.
-		result.rate = clip.Duration > 0 ? count / clip.Duration : FrameRate;
+		float rate = clip.Duration > 0 ? count / clip.Duration : FrameRate;
 		var sampler = new AnimationSampler( clip );
-		var local = new BoneTransform[clip.TrackCount];
-		var model = new BoneTransform[clip.TrackCount];
+		var frames = new List<Transform[]>();
 		for ( int f = 0; f <= count; f++ )
 		{
-			sampler.Sample( f / result.rate, local );
-			Pose.LocalToModel( source.Rig.Skeleton.Parents, local, model );
-			var bones = new Transform[fit.Count];
-			fit.Fill( model, bones );
+			var placed = new Transform[fit.Count];
+			fit.Fill( At( source, made, sampler, f / rate ), placed );
 			var relative = new Transform[fit.Count];
-			for ( int i = 0; i < bones.Length; i++ ) relative[i] = fit.ParentOf( i ) < 0 ? bones[i] : bones[fit.ParentOf( i )].ToLocal( bones[i] );
-			result.frames.Add( relative );
+			for ( int i = 0; i < placed.Length; i++ ) relative[i] = fit.ParentOf( i ) < 0 ? placed[i] : placed[fit.ParentOf( i )].ToLocal( placed[i] );
+			frames.Add( relative );
 		}
-		return result;
+		clips.Add( (NameOf( name ), rate, frames) );
+	}
+
+	static MotionClip Read( He2Mount mount, MotionSource source, string name ) =>
+		mount.Library.Resolve( source.Home, name, "anm.pxd" ) is { } file && mount.Motion.Read( source, file, name ) is { File: not null } clip ? clip : null;
+
+	/// <summary>The skeleton's bones in model space at a moment of a clip.</summary>
+	static BoneTransform[] At( MotionSource source, MotionClip clip, AnimationSampler sampler, float seconds )
+	{
+		var body = source.Rig.Skeleton;
+		var tracks = new BoneTransform[clip.File.TrackCount];
+		sampler.Sample( seconds, tracks );
+		var local = clip.TrackOfBone is { } of ? [.. of.Select( ( track, bone ) => track >= 0 ? tracks[track] : body.BindPose[bone] )] : tracks;
+		return Pose.LocalToModel( body, local );
 	}
 
 	public void AddTo( ModelBuilder builder )
 	{
-		var animation = builder.AddAnimation( name, rate ).WithLooping();
-		foreach ( var frame in frames ) animation.AddFrame( frame.AsSpan() );
+		foreach ( var (name, rate, frames) in clips )
+		{
+			var animation = builder.AddAnimation( name, rate ).WithLooping();
+			foreach ( var frame in frames ) animation.AddFrame( frame.AsSpan() );
+		}
 	}
 }

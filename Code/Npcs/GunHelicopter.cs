@@ -4,7 +4,7 @@ using System.Collections;
 namespace HedgehogEngine2;
 
 /// <summary>The helicopters of G.U.N.: fly along a path or hover at a distance and fire rockets.</summary>
-[Title( "Gun Helicopter" ), Category( "Hedgehog Engine 2" ), Icon( "flight" )]
+[Title( "G.U.N. Helicopter" ), Category( "Hedgehog Engine 2" ), Icon( "flight" )]
 public sealed class GunHelicopter : HedgehogEnemy
 {
 	/// <summary>Degrees per second. Not in the game's files.</summary>

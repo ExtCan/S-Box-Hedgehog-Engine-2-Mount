@@ -31,6 +31,11 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 	/// <summary>Removes the object once the effect is over.</summary>
 	[Property] public bool DestroyWhenOver { get; set; }
 
+	/// <summary>
+	/// For an effect nobody will stop: its lights and glows that would shine until then get the life their files name instead.
+	/// </summary>
+	[Property] public bool EndsItself { get; set; }
+
 	/// <summary>The model and bone the effect sits on; without one it sits on its own object.</summary>
 	[Property] public SkinnedModelRenderer Body { get; set; }
 	[Property] public string Bone { get; set; }
@@ -104,7 +109,7 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 	void Begin()
 	{
 		age = 0;
-		playing = new PlayingEffect( definition, (uint)System.Random.Shared.Next() );
+		playing = new PlayingEffect( definition, (uint)System.Random.Shared.Next() ) { EndsItself = EndsItself };
 		builder ??= new EffectBuilder();
 		place = Where();
 	}
@@ -114,7 +119,12 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 	{
 		stopped = true;
 		playing?.Stop();
+		// Stopped before it was read, it never begins, and nothing else would say that it is over.
+		if ( loading ) End();
 	}
+
+	/// <summary>Gives a running effect another place on its bone, and so many seconds from now to stay on it.</summary>
+	internal void Reseat( Transform offset, float followSeconds ) => (Offset, FollowSeconds) = (offset, followSeconds < 0 ? -1 : age + followSeconds);
 
 	/// <summary>Removes the effect at once.</summary>
 	public void Clear()
@@ -149,15 +159,15 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 
 	// ---- One frame, in three steps called by EffectSystem
 
-	internal bool Before( Vector3 camera, float pixelsPerMetre, float lightUnits )
+	internal bool Before( Vector3 camera, float pixelsPerMetre, EffectLight light )
 	{
 		if ( playing is null ) return false;
 		place = Where();
-		builder.LightUnits = lightUnits;
+		builder.LightUnits = light.LampUnits;
+		builder.SurfaceLight = light.Surface;
 		var rotation = new System.Numerics.Quaternion( place.Rotation.y, place.Rotation.z, place.Rotation.x, place.Rotation.w );
 		playing.Root = System.Numerics.Matrix4x4.CreateScale( Math.Max( MathF.Abs( place.Scale.y ), 1e-4f ), Math.Max( MathF.Abs( place.Scale.z ), 1e-4f ), Math.Max( MathF.Abs( place.Scale.x ), 1e-4f ) )
 			* System.Numerics.Matrix4x4.CreateFromQuaternion( rotation ) * System.Numerics.Matrix4x4.CreateTranslation( ToGame( place.Position ) );
-		playing.Scale = Math.Max( MathF.Abs( place.Scale.x ), 1e-4f );
 		playing.Camera = ToGame( camera );
 		playing.PixelsPerMetre = pixelsPerMetre;
 		return true;
@@ -187,29 +197,7 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 	{
 		var world = Scene.SceneWorld;
 		foreach ( var (drawn, pixels) in builder.Drawn ) drawn.KeepTextures( pixels );
-		foreach ( var batch in builder.Batches )
-		{
-			if ( batch.Object is null )
-			{
-				if ( batch.Count == 0 ) continue;
-				batch.Object = new SceneDynamicObject( world ) { Material = EffectTables.Material };
-				batch.Object.Flags.CastShadows = false;
-				batch.Object.Tags.Add( "effect" );
-				batch.Object.Attributes.SetCombo( "D_BLEND", (int)(batch.Pass & EffectPass.BlendMask) );
-				batch.Object.Attributes.SetCombo( "D_ON_TOP", (batch.Pass & EffectPass.OnTop) != 0 ? 1 : 0 );
-				batch.Object.Attributes.SetCombo( "D_SCREEN", (batch.Pass & EffectPass.Screen) != 0 ? 1 : 0 );
-				if ( (batch.Pass & EffectPass.Screen) != 0 ) batch.Object.Flags.WantsFrameBufferCopy = true;
-			}
-			batch.Object.Init( Graphics.PrimitiveType.Triangles );
-			batch.Object.RenderingEnabled = batch.Count > 0;
-			if ( batch.Count == 0 ) continue;
-			batch.Object.AddVertex( batch.Vertices.AsSpan( 0, batch.Count ) );
-			batch.Object.Bounds = batch.Bounds;
-			batch.Object.Attributes.Set( "Particles", EffectTables.Particles );
-			batch.Object.Attributes.Set( "Emitters", EffectTables.Emitters );
-			batch.Object.Attributes.Set( "StageBrightness", light.Measured );
-			batch.Object.Attributes.Set( "StageUnits", light.Units );
-		}
+		foreach ( var batch in builder.Batches ) batch.Show( world, light );
 
 		while ( lights.Count < builder.Lights.Count ) lights.Add( new ScenePointLight( world ) { ShadowsEnabled = false, QuadraticAttenuation = 100 / He2Space.Scale * (100 / He2Space.Scale) } );
 		for ( int i = 0; i < lights.Count; i++ )
@@ -236,6 +224,11 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 			Begin();
 			return;
 		}
+		End();
+	}
+
+	void End()
+	{
 		ended = true;
 		RemoveDrawn();
 		Finished?.Invoke();
@@ -267,7 +260,7 @@ public sealed class EffectSystem : GameObjectSystem
 		float pixels = Scene.Camera.IsValid() ? Screen.Height * 0.5f / MathF.Tan( Scene.Camera.FieldOfView.DegreeToRadian() * 0.5f ) : 1300;
 		var light = EffectLight.Of( Scene );
 		foreach ( var effect in Scene.GetAllComponents<HedgehogEffect>() )
-			if ( effect.Active && effect.IsWorking && effect.Before( camera, pixels, light.LampUnits ) ) working.Add( effect );
+			if ( effect.Active && effect.IsWorking && effect.Before( camera, pixels, light ) ) working.Add( effect );
 		if ( working.Count == 0 ) return;
 
 		float seconds = Time.Delta;

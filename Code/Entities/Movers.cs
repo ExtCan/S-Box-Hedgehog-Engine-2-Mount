@@ -110,7 +110,7 @@ public sealed class MoverGimmick : StageGimmick
 }
 
 /// <summary>A floor that falls a while after someone stepped on it, and comes back if it is meant to.</summary>
-[Title( "Falling Floor" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "south" )]
+[Title( "Falling Platform" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "south" )]
 public sealed class FallingGimmick : StageGimmick, Component.ICollisionListener
 {
 	float fallAt = float.PositiveInfinity, speed;
@@ -188,7 +188,7 @@ public sealed class FallingGimmick : StageGimmick, Component.ICollisionListener
 /// A thin floor one can jump through from below and stand on. This engine's shapes are solid from every side, so the floor
 /// is there only for someone above it: it lets go while a player near it is lower than its top.
 /// </summary>
-[Title( "One Way Floor" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "layers" )]
+[Title( "One-way Platform" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "layers" )]
 public sealed class OneWayGimmick : StageGimmick
 {
 	Collider[] shapes;
@@ -267,7 +267,7 @@ public sealed class PillarGimmick : StageGimmick
 /// Something a generator puts out: it floats along its direction for its time and starts over, or stays where it is when
 /// it has no speed. Whoever touches it may set off what the designers connected.
 /// </summary>
-[Title( "Generated" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "all_inclusive" )]
+[Title( "Generated Object" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "all_inclusive" )]
 public sealed class GeneratedGimmick : StageGimmick
 {
 	Vector3 home, step;

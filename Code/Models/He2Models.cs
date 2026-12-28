@@ -27,8 +27,12 @@ public abstract partial class He2Mount
 /// <summary>A <c>.model</c> (characters, objects) or <c>.terrain-model</c> (scenery).</summary>
 sealed class He2ModelLoader( PacEntry entry, string extension ) : ResourceLoader<He2Mount>
 {
-	/// <summary>Characters and enemies, whose bodies come apart into limbs. Everything else is one solid thing.</summary>
-	bool IsCreature => entry.Archive.Key.Split( '/' ).Any( f => f.Equals( "character", StringComparison.OrdinalIgnoreCase )
+	/// <summary>
+	/// Characters and enemies, whose bodies come apart into limbs. Everything else is one solid thing. The add-ons and the scenes
+	/// keep theirs in archives of other names, but the models are still called the same way.
+	/// </summary>
+	bool IsCreature => entry.Name.StartsWith( "chr_", StringComparison.OrdinalIgnoreCase ) || entry.Name.StartsWith( "enm_", StringComparison.OrdinalIgnoreCase )
+		|| entry.Archive.Key.Split( '/' ).Any( f => f.Equals( "character", StringComparison.OrdinalIgnoreCase )
 		|| f.Equals( "enemy", StringComparison.OrdinalIgnoreCase ) || f.Equals( "boss", StringComparison.OrdinalIgnoreCase ) );
 
 	protected override async Task<object> LoadAsync()

@@ -142,7 +142,10 @@ static class EnemyPieces
 			if ( NpcFiles.Loaded( mount, path ) is not { } model ) continue;
 			var go = new GameObject( Game.ActiveScene, true, "Scrap" );
 			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			// Only for show, but the engine hurts a player whom anything hits this fast. The sandbox has a rule for the second tag:
+			// players pass through what carries it, and to all else, the ground of every map included, it is solid.
 			go.Tags.Add( "debris" );
+			go.Tags.Add( "camera_entity" );
 			go.WorldPosition = at + Vector3.Random * radius;
 			go.WorldRotation = Rotation.Random;
 			go.AddComponent<ModelRenderer>().Model = model;
