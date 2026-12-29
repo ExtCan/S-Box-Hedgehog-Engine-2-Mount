@@ -44,10 +44,13 @@ sealed class StageBuild
 	readonly Dictionary<string, PacEntry> files;
 
 	/// <summary>The stage with the archives the game would load for it.</summary>
-	public static StageBuild Open( He2Mount host, StageRow row, MasterLevel levels ) => new( host, row, StageComposition.Compose( row,
+	public static StageBuild Open( He2Mount host, StageRow row, MasterLevel levels ) => new( host, row, Compose( host, row, levels ) );
+
+	/// <summary>The archives the game would load for a stage.</summary>
+	public static StageArchiveSet Compose( He2Mount host, StageRow row, MasterLevel levels ) => StageComposition.Compose( row,
 		name => levels.Get( name )?.Dependencies,
 		name => levels.Get( name )?.Resources.Select( r => r.Path ),
-		path => host.Library.Get( path ) is not null ) );
+		path => host.Library.Get( path ) is not null );
 
 	public StageBuild( He2Mount host, StageRow row, StageArchiveSet archives )
 	{
@@ -100,9 +103,12 @@ sealed class StageBuild
 		return Host.Asset( MountPaths.Of( entry, renamed ? "_terrain.vmdl" : ".vmdl" ) );
 	}
 
-	/// <summary>Every file of a type in the stage's archives; a name twice counts once, as in <see cref="Find"/>.</summary>
+	/// <summary>
+	/// Every file of a type in the stage's archives that counts in this row of the stage table; a name twice counts once, as in
+	/// <see cref="Find"/>.
+	/// </summary>
 	public List<PacEntry> OfExtension( string extension ) =>
-		Loaded.SelectMany( a => a.OfExtension( extension ) ).Where( e => Find( e.Name, extension ) == e ).ToList();
+		Loaded.SelectMany( a => a.OfExtension( extension ) ).Where( e => Find( e.Name, extension ) == e && Row.Uses( e.Name, extension ) ).ToList();
 
 	readonly Dictionary<string, Model> models;
 	readonly Dictionary<string, Texture> textures;

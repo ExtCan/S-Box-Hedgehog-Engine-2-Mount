@@ -74,6 +74,14 @@ public sealed class TextureUploadData
 	/// <summary>Mip level <paramref name="mip"/> (0 = largest), all its slices.</summary>
 	public ReadOnlySpan<byte> Level( int mip ) => Data.AsSpan( levelOffsets[mip], levelSizes[mip] );
 
+	/// <summary>One picture of an array or a volume as a plain texture, in full size only. A number past the last picture gets the last.</summary>
+	public TextureUploadData Picture( int number )
+	{
+		int count = Slices * Depth, size = levelSizes[0] / count;
+		var pixels = Level( 0 ).Slice( Math.Clamp( number, 0, count - 1 ) * size, size ).ToArray();
+		return new TextureUploadData( TextureKind.Texture2D, Format, SourceFormat, Decoded, Width, Height, 1, 1, 1, pixels, [0], [size] );
+	}
+
 	public override string ToString() =>
 		$"{Kind} {Width}x{Height}{(Kind == TextureKind.Volume ? "x" + Depth : "")} x{Slices}, {MipCount} mips, {Format} -> {SboxFormat ?? "(no s&box format)"}{(Decoded ? " (decoded)" : "")}";
 }

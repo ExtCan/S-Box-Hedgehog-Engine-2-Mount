@@ -157,7 +157,7 @@ public sealed class SewageGimmick : StageGimmick
 		{
 			// As fast as takes them out of its reach while the water runs.
 			float push = P.Number( "drainDistance" ) / MathF.Max( drain, 0.1f ) * 2 * M;
-			who.Launch( new StageLaunch { Velocity = way * push + Vector3.Up * MathF.Min( who.Velocity.z, 0 ), NoControl = 0.1f, KeepTime = 0.05f, Pull = StageRules.Current.Gravity } );
+			who.Launch( new StageLaunch { Velocity = way * push + Vector3.Up * MathF.Min( who.Velocity.z, 0 ), NoControl = 0.1f, KeepTime = 0.05f, Pull = Rules.Gravity } );
 		}
 	}
 }

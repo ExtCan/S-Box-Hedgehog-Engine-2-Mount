@@ -76,6 +76,27 @@ public sealed partial class PlayableCharacter
 		return found;
 	}
 
+	/// <summary>How far before him what is picked in the spawn menu lands, metres, and the time he may run on until it is there, seconds.</summary>
+	const float PickReach = 5, PickTime = 0.5f;
+
+	/// <summary>
+	/// The ground a few metres before him. The sandbox puts what is picked in its menu where the player's eyes meet something.
+	/// The camera looks past him from behind, mostly level, and that way it would land as far off as the sandbox lets it. In a
+	/// side view before him is where he faces, not into the picture.
+	/// </summary>
+	Vector3 GroundAhead( Vector3 eyes )
+	{
+		const float M = He2Space.Scale;
+		var way = Facing.WithZ( 0 );
+		way = mode == Kit.SideView && way.Length > 0.1f ? way.Normal : Rotation.FromYaw( Controller.EyeAngles.yaw ).Forward;
+		float far = PickReach * M + MathF.Max( Vector3.Dot( Speed, way ), 0 ) * PickTime;
+		// Up to a wall, and a little away from it.
+		var over = Sees( eyes, eyes + way * far ).EndPosition - way * 0.1f * M;
+		return Sees( over, over + Vector3.Down * 50 * M ).EndPosition;
+
+		SceneTraceResult Sees( Vector3 from, Vector3 to ) => Scene.Trace.Ray( from, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player" ).Run();
+	}
+
 	/// <summary>Whether something else stands between.</summary>
 	bool Hidden( Vector3 eyes, Vector3 point, Component thing )
 	{

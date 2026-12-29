@@ -3,6 +3,24 @@ using HedgehogEngine2.Formats;
 
 namespace HedgehogEngine2;
 
+/// <summary>
+/// The side of a model or an effect that flies ahead. Everything that walks looks along z, and so do some of the shots;
+/// most missiles and tracers were made lying along x, and the game's code turns each to suit.
+/// </summary>
+enum Nose { Z, X, MinusX, Y }
+
+static class NoseTurn
+{
+	/// <summary>Turns that side to the front.</summary>
+	public static Rotation Ahead( this Nose nose ) => nose switch
+	{
+		Nose.X => Rotation.FromYaw( -90 ),
+		Nose.MinusX => Rotation.FromYaw( 90 ),
+		Nose.Y => Rotation.FromPitch( 90 ),
+		_ => Rotation.Identity,
+	};
+}
+
 /// <summary>What a bullet, rocket or ray of an enemy is like. Metres, seconds and degrees, as in the game's files.</summary>
 sealed record ShotKind
 {
@@ -29,11 +47,15 @@ sealed record ShotKind
 	public float Delay { get; init; }
 
 	public string Model { get; init; }
+	public Nose ModelNose { get; init; }
 	/// <summary>State machine and state of a model that moves, and metres it hangs below the middle.</summary>
 	public string Machine { get; init; }
 	public string State { get; init; }
 	public float Drop { get; init; }
 	public string Trail { get; init; }
+	public Nose TrailNose { get; init; }
+	/// <summary>Node of the model the trail belongs to; it is turned the way the trail needs it.</summary>
+	public string TrailNode { get; init; }
 	public string HitEffect { get; init; }
 	public string HitSound { get; init; }
 }
@@ -50,31 +72,36 @@ sealed class EnemyShot : Component
 	PacArchive home;
 	GameObject target;
 	Vector3 velocity;
+	float gravity;
 	TimeSince age;
 
 	public static void Launch( HedgehogEnemy by, ShotKind kind, Vector3 from, Vector3 direction, GameObject target )
 	{
-		var mount = NpcFiles.Mount;
+		var mount = NpcFiles.MountOf( by.Info );
 		var go = new GameObject( by.Scene, true, "Enemy shot" );
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		go.WorldPosition = from;
 		go.WorldRotation = Rotation.LookAt( direction );
 		var shot = go.AddComponent<EnemyShot>();
 		(shot.by, shot.kind, shot.home, shot.target, shot.velocity) = (by, kind, mount.Library.Get( by.Info.Archive ), target, direction.Normal * kind.Speed * M);
-		shot.age = 0;
+		(shot.age, shot.gravity) = (0, StageRules.Of( mount ).Gravity);
 		if ( Application.IsHeadless ) return;
-		if ( kind.Model is not null && NpcFiles.Loaded( mount, kind.Model ) is { } model ) shot.Look( model );
-		if ( kind.Trail is not null ) He2Effects.PlayOn( go, mount, shot.home, kind.Trail );
+		var body = kind.Model is not null && NpcFiles.Loaded( mount, kind.Model ) is { } model ? shot.Look( model ) : null;
+		if ( kind.Trail is null ) return;
+		if ( kind.TrailNode is not null && body.IsValid() ) He2Effects.PlayOnBone( body, kind.TrailNode, mount, shot.home, kind.Trail );
+		else He2Effects.PlayOn( go, mount, shot.home, kind.Trail, new Transform( Vector3.Zero, kind.TrailNose.Ahead() ) );
 	}
 
-	void Look( Model model )
+	SkinnedModelRenderer Look( Model model )
 	{
-		if ( kind.Machine is null ) { GameObject.AddComponent<ModelRenderer>().Model = model; return; }
-		var shown = new GameObject( GameObject, true, "model" ) { LocalPosition = Vector3.Down * kind.Drop * M };
+		var shown = new GameObject( GameObject, true, "model" ) { LocalPosition = Vector3.Down * kind.Drop * M, LocalRotation = kind.ModelNose.Ahead() };
+		if ( kind.Machine is null && kind.TrailNode is null ) { shown.AddComponent<ModelRenderer>().Model = model; return null; }
 		var renderer = shown.AddComponent<SkinnedModelRenderer>();
 		(renderer.Model, renderer.UseAnimGraph) = (model, false);
+		if ( kind.Machine is null ) return renderer;
 		var motion = shown.AddComponent<HedgehogAnimator>();
 		(motion.Renderer, motion.Machine, motion.StartWith) = (renderer, kind.Machine, kind.State);
+		return renderer;
 	}
 
 	protected override void OnUpdate()
@@ -84,7 +111,7 @@ sealed class EnemyShot : Component
 		if ( age > kind.Delay + kind.Life ) { Burst( Vector3.Up, null ); return; }
 		float speed = velocity.Length;
 		if ( kind.EndSpeed > 0 ) speed = MathX.Lerp( kind.Speed, kind.EndSpeed, MathF.Min( 1, age / kind.Life * 2 ) ) * M;
-		if ( kind.Falls ) velocity += Vector3.Down * StageRules.Current.Gravity * dt;
+		if ( kind.Falls ) velocity += Vector3.Down * gravity * dt;
 		else if ( kind.Turn > 0 && age < kind.TurnTime && target.IsValid() )
 		{
 			var to = target.GetBounds().Center - WorldPosition;
@@ -110,7 +137,7 @@ sealed class EnemyShot : Component
 
 	void Burst( Vector3 normal, GameObject struck )
 	{
-		var mount = NpcFiles.Mount;
+		var mount = NpcFiles.MountOf( by?.Info );
 		if ( !Application.IsHeadless && mount is not null )
 		{
 			if ( kind.HitEffect is not null ) He2Effects.Play( mount, home, kind.HitEffect, new Transform( WorldPosition, Rotation.LookAt( normal ) * Rotation.FromPitch( 90 ) ) );
@@ -118,7 +145,7 @@ sealed class EnemyShot : Component
 		}
 		if ( Networking.IsHost && by.IsValid() )
 		{
-			var attack = NpcFiles.Attack( kind.Attack );
+			var attack = NpcFiles.Attack( mount, kind.Attack );
 			var hurt = new HashSet<GameObject>();
 			if ( EnemyHits.Victim( struck ) is { } direct && by.Harms( direct ) && hurt.Add( direct ) ) EnemyHits.Hit( by, direct, attack, WorldPosition - velocity.Normal * M, by.DamagePerPoint );
 			if ( kind.Blast > 0 )
@@ -129,33 +156,51 @@ sealed class EnemyShot : Component
 	}
 }
 
-/// <summary>The scrap an enemy leaves: the game has ten small pieces that all robots share.</summary>
+/// <summary>The scrap an enemy leaves. The game has ten small pieces that all robots share, and some have their own.</summary>
 static class EnemyPieces
 {
 	public static IEnumerable<string> Models( He2Mount mount ) => mount.Library.Get( "enemy/enemycommon" )?.OfExtension( "model" )
 		.Where( e => e.Name.StartsWith( "enm_cmn_brk", StringComparison.OrdinalIgnoreCase ) ).Select( e => MountPaths.Of( e, ".vmdl" ) ) ?? [];
 
-	public static void Scatter( He2Mount mount, Vector3 at, Vector3 speed, float radius )
+	/// <summary>Reads the pieces of its own while it is still whole.</summary>
+	public static async Task Preload( He2Mount mount, string body )
 	{
+		if ( mount is null || body is null ) return;
+		var pieces = await GameTask.RunInThreadAsync( () => Wreckage.Of( mount, body ) );
+		await GameTask.MainThread();
+		await NpcFiles.Preload( mount, pieces.Select( p => Short( mount, p.Model ) ).Distinct() );
+	}
+
+	static string Short( He2Mount mount, string path ) => path.Replace( mount.Asset( "" ), "", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>Lets it fall apart: each piece starts where it was on the body, or anywhere around it if the game doesn't say.</summary>
+	public static void Scatter( He2Mount mount, SkinnedModelRenderer body, Vector3 at, Vector3 speed, float radius )
+	{
+		var pieces = body.IsValid() && body.Model is { } whole ? Wreckage.Of( mount, whole.Name ) : [];
+		foreach ( var piece in pieces )
+			if ( NpcFiles.Loaded( mount, Short( mount, piece.Model ) ) is { } model )
+				Throw( model, piece.Bone is not null && body.TryGetBoneTransform( piece.Bone, out var bone ) ? bone.ToWorld( piece.OnBone ) : body.WorldTransform.ToWorld( piece.Place ), speed );
+		if ( pieces.Length > 0 ) return;
 		foreach ( var path in Models( mount ) )
-		{
-			if ( NpcFiles.Loaded( mount, path ) is not { } model ) continue;
-			var go = new GameObject( Game.ActiveScene, true, "Scrap" );
-			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-			// Only for show, but the engine hurts a player whom anything hits this fast. The sandbox has a rule for the second tag:
-			// players pass through what carries it, and to all else, the ground of every map included, it is solid.
-			go.Tags.Add( "debris" );
-			go.Tags.Add( "camera_entity" );
-			go.WorldPosition = at + Vector3.Random * radius;
-			go.WorldRotation = Rotation.Random;
-			go.AddComponent<ModelRenderer>().Model = model;
-			var box = go.AddComponent<BoxCollider>();
-			(box.Center, box.Scale) = (model.Bounds.Center, model.Bounds.Size);
-			go.AddComponent<StageDebris>().Life = 2 + Game.Random.Float( 1 );
-			var body = go.AddComponent<Rigidbody>();
-			body.EnableImpactDamage = false;
-			body.Velocity = speed + (Vector3.Random + Vector3.Up * 0.8f) * 8 * He2Space.Scale;
-			body.AngularVelocity = Vector3.Random * 12;
-		}
+			if ( NpcFiles.Loaded( mount, path ) is { } model ) Throw( model, new Transform( at + Vector3.Random * radius, Rotation.Random ), speed );
+	}
+
+	static void Throw( Model model, Transform from, Vector3 speed )
+	{
+		var go = new GameObject( Game.ActiveScene, true, "Scrap" );
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		// Only for show, but the engine hurts a player whom anything hits this fast. The sandbox has a rule for the second tag:
+		// players pass through what carries it, and to all else, the ground of every map included, it is solid.
+		go.Tags.Add( "debris" );
+		go.Tags.Add( "camera_entity" );
+		go.WorldTransform = from;
+		go.AddComponent<ModelRenderer>().Model = model;
+		var box = go.AddComponent<BoxCollider>();
+		(box.Center, box.Scale) = (model.Bounds.Center, model.Bounds.Size);
+		go.AddComponent<StageDebris>().Life = 2 + Game.Random.Float( 1 );
+		var body = go.AddComponent<Rigidbody>();
+		body.EnableImpactDamage = false;
+		body.Velocity = speed + (Vector3.Random + Vector3.Up * 0.8f) * 8 * He2Space.Scale;
+		body.AngularVelocity = Vector3.Random * 12;
 	}
 }

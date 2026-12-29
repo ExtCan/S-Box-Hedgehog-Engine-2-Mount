@@ -1,0 +1,296 @@
+// Surfaces only a few Hedgehog Engine 2 materials have: flickering projections, wobbling jelly, films of colour, plush, layers that take over
+// by distance or as something is worn down, mist and ice. Included inside the surface struct of hedgehog2.shader.
+
+	static float Dice( float x ) { return frac( sin( x ) * 43758.55 ); }
+	static float Dice( float2 p ) { return Dice( dot( p, float2( 12.9898, 78.233 ) ) ); }
+
+	/// Smooth noise along a line: six octaves, each twice as fine as the one before and `fade` times as strong.
+	static float Noise( float x, float fade )
+	{
+		float sum = 0, all = 0, share = 1;
+		for ( int octave = 0; octave < 6; octave++ )
+		{
+			sum += share * lerp( Dice( floor( x ) ), Dice( floor( x ) + 1.0 ), smoothstep( 0.0, 1.0, frac( x ) ) );
+			all += share;
+			share *= fade;
+			x *= 2.0;
+		}
+		return sum / all;
+	}
+
+	/// A projection comes apart sideways: its silhouette frays in bursts, and now and then all of it jumps. Diffuse green says
+	/// how wild it is.
+	void Tear( inout WorldVertexInput v )
+	{
+		float wild = Diffuse.y;
+		float3 view = normalize( v.Position - v.Camera );
+		float3 side = normalize( cross( view, float3( 0, 0, 1 ) ) + float3( 0.00001, 0, 0 ) );
+		float3 p = Metres( v.ObjectPosition );
+
+		float graze = pow( max( 1.0 - abs( dot( v.Normal, view ) ), 0.0 ), lerp( Hologram.x, Hologram.w, wild ) );
+		float calm = saturate( 0.2 - 9.2 * wild );
+		float spread = max( Dice( float2( p.x, p.y + v.Time ) ) - calm, 0.0 ) / max( 1.0 - calm, 0.000001 );
+		float often = lerp( 2.0, 10.0, wild );
+		float burst = max( Noise( v.Time * 5.0, 0.25 ) - 1.0 + often, 0.0 ) / often;
+		float push = lerp( 0.15, 0.35, wild ) * graze * burst * spread * sign( dot( v.Normal, side ) );
+
+		float swing = Noise( v.Time * 3.0, 0.25 ) * 2.0 - 1.0;
+		if ( abs( swing ) < wild * Hologram.z ) push -= floor( swing * 5.0 ) * 0.2 * wild * Hologram.y;
+		v.Position += side * push * 39.3701;
+	}
+
+	/// Waves run over jelly and swinging cables: rings along the body and a spiral around it. Both push its surface in and out.
+	void Wobble( inout WorldVertexInput v, Varyings values )
+	{
+		// A cable's v is the way along it, and its u goes around.
+		bool cable = ShapeC.z > 1.5;
+		float3 p = Metres( v.ObjectPosition );
+		float around = cable ? ( v.Uv.x > 0.999 ? -1.0 : v.Uv.x * 2.0 - 1.0 ) * 3.14159 : atan2( p.z, p.x );
+		float along = cable ? v.Uv.y : p.y;
+		float2 wave = sin( v.Time * float2( ShapeD.w, ShapeE.w ) - float2( along, along * ShapeC.y + around ) / float2( ShapeD.x, ShapeE.x ) );
+		wave = sign( wave ) * pow( max( abs( wave ), 0.00001 ), float2( ShapeD.y, ShapeE.y ) ) * float2( ShapeD.z, ShapeE.z );
+		v.Position += v.Normal * ( wave.x + wave.y ) * ( cable ? 1.0 : values.Color.a ) * 39.3701;
+	}
+
+	/// How bright a projection is at a pixel, in rows that run over it: below 0 where a speck or a row of it is missing.
+	/// Diffuse red says how much of it is there, `gaps` how many rows drop out. Vertex leaves the way from the camera to the
+	/// model's middle in SpotUp.
+	float Shown( SurfaceInput<Varyings> i, float gaps )
+	{
+		float2 at = i.ScreenUv;
+		float tick = frac( i.Time * 0.1 );
+		uint speck = uint( tick * at.y * 3251134.0 + tick * at.x * 512233.0 );
+		speck = 9u * ( ( speck >> 16 ) ^ 61u ^ speck );
+		speck = ( ( speck >> 4 ) ^ speck ) * 0x27d4eb2du;
+		if ( Diffuse.x < float( ( speck >> 15 ) ^ speck ) / 4294967296.0 ) return -1;
+
+		float3 away = i.Varyings.SpotUp / 39.3701;
+		float4 middle = mul( i.WorldToProjection, float4( i.Varyings.SpotUp, 0 ) );
+		float row = floor( max( dot( away, away ), 5.0 ) * 100.0 * ( at.y - 0.5 + 0.5 * middle.y / middle.w ) ) / 100.0;
+		float run = ( 1.0 + Diffuse.y ) * i.Time;
+		float beat = floor( run * 0.5 );
+		if ( Dice( float2( row + beat, beat ) ) < saturate( gaps * Noise( run * 2.0, 0.25 ) ) ) return -1;
+
+		float band = floor( 10.0 * Noise( Dice( floor( run * 5.0 ) ) * 10.0 + row * 5.0, 0.8 ) ) / 10.0;
+		return band < 0.2 + 0.8 * Noise( run, 0.25 ) ? 1.0 : band;
+	}
+
+	/// A film of colour, as on oil: a ramp looked up by how the eye meets the surface's normal and a second one. `graze` is how
+	/// flat it meets both.
+	float3 Film( SurfaceInput<Varyings> i, float2 bumps, float3 normal, out float graze )
+	{
+		float3 smooth = i.FrontFace ? i.Normal : -i.Normal;
+		float seen = dot( normal, i.View ), seenToo = seen;
+		if ( ShapeA.x < 0.5 ) seenToo = dot( smooth, i.View );
+		graze = ( 1.0 - abs( seen ) ) * ( 1.0 - abs( seenToo ) );
+		if ( ShapeA.x > 1.5 )
+		{
+			// The second normal map lies deeper than the first, so it slides below it.
+			float3 u = i.TangentU, v = cross( normal, u );
+			float2 slide = ( bumps * 2.0 - 1.0 ) * ShapeE.y - 2.0 * ShapeE.x * float2( dot( i.View, u ), dot( i.View, v ) );
+			seenToo = dot( World( i, Unpack( Read( i, Normal2, UvSetsB.z, Normal2Turn, Normal2Shift, slide ).rg ) ), i.View );
+			graze = ( 1.0 - abs( seen ) ) * ( 1.0 - abs( seenToo ) );
+		}
+		else if ( ShapeA.x > 0.5 )
+		{
+			// The game holds the map's values against the eye without turning them into the world first.
+			seenToo = dot( normalize( float3( Read( i, Normal2, UvSetsB.z, Normal2Turn, Normal2Shift ).rg * 2.0 - 1.0, 0.5 ) ), i.View.yzx );
+		}
+		float rim = Rim( normal, i.View, FalloffFactor );
+		graze = ShapeC.x > 0 ? pow( max( graze, 0.0 ), ShapeC.x ) : rim * rim;
+
+		float2 turn = dot( i.CameraDirection, 1 ) + i.Time * ShapeE.zw;
+		return graze * At( i, Detail, UvSetsC.x, float2( ShapeB.y, turn.y * ShapeB.w + seenToo ) ).rgb
+			* At( i, Detail, UvSetsC.x, float2( ShapeB.x, turn.x * ShapeB.z + seen ) ).rgb;
+	}
+
+	/// How much light a coat of short fibres catches along one direction of the surface: `lean` is which way they lie there.
+	static float Fibres( float3 normal, float3 along, float lean, float3 view, float across )
+	{
+		float3 way = lerp( saturate( 2.0 * lean ) * ( normal + along ) - along, normal + saturate( 2.0 * lean - 1.0 ) * ( along - normal ), smoothstep( 0.0, 1.0, lean ) );
+		float3 fibre = lerp( normal, normalize( way ), saturate( abs( dot( along, view ) ) - 0.05 ) );
+		return ( 3.5 * across + 1.0 ) * ( 1.0 - saturate( dot( fibre, view ) ) );
+	}
+
+	/// Plush: fibres that catch the light where the eye grazes them, tinted by a picture or worn away by one.
+	float3 Fuzz( SurfaceInput<Varyings> i, float3 color, float3 normal, inout float4 prm, inout float opacity )
+	{
+		float3 view = i.View;
+		float3 up = i.FrontFace ? i.Normal : -i.Normal;
+		float3 u = i.TangentU, v = normalize( cross( up, u ) );
+		float4 grain = At( i, Normal2, UvSetsB.z, Uv( i, UvSetsB.z ) * ShapeA.xy );
+		float across = abs( dot( view, v ) );
+		float reach = abs( dot( view, up ) ) * lerp( ShapeA.z, ShapeA.w, 1.0 - saturate( -dot( i.SunDirection, view ) ) );
+		float w = grain.b * saturate( 0.1 * saturate( 1.0 - pow( reach, ShapeB.w ) ) * ( Fibres( up, u, grain.g, view, across ) + Fibres( up, v, grain.r, view, 1.0 - across ) ) );
+
+		if ( ShapeC.x > 0.5 )
+		{
+			float4 worn = Read( i, Detail, UvSetsC.x, DetailTurn, DetailShift );
+			if ( worn.a < 0.5 ) opacity = 0;
+			color = worn.r * ( color + w * worn.r * ShapeB.rgb * 10.0 * pow( 1.0 - min( -dot( up, i.SunDirection ), 0.0 ), ShapeC.z ) );
+			prm.g *= ShapeC.y * grain.b;
+		}
+		else
+		{
+			float4 hue = Read( i, Color2, UvSetsB.x, Color2Turn, Color2Shift );
+			color += w * 10.0 * hue.a * ShapeB.rgb * ToLinear( hue.rgb );
+			prm.g = 0;
+		}
+		return lerp( color * Diffuse.rgb, Emissive.rgb, saturate( Rim( normal, view, FalloffFactor ) * FalloffFactor.w ) );
+	}
+
+	/// Two layers of the titans: the outer one wears off where a picture says so, as Specular red falls and the vertex red
+	/// allows; cracks glow.
+	void Worn( SurfaceInput<Varyings> i, float3 tint, inout float3 albedo, inout float3 normalTs, inout float4 prm, inout float3 glow )
+	{
+		float4 paint = i.Varyings.Color;
+		float limit = max( Specular.x - 0.5, 0.0 ) * 2.0 + Read( i, Detail, UvSetsC.x, DetailTurn, DetailShift ).r * min( Specular.x, 0.5 ) * 2.0;
+		float w = Read( i, AlphaMap, UvSetsB.w, AlphaMapTurn, AlphaMapShift ).r >= limit * paint.r ? 1.0 : 0.0;
+		float4 second = Read( i, Color2, UvSetsB.x, Color2Turn, Color2Shift );
+		albedo = lerp( albedo, ToLinear( second.rgb ) * tint, w * second.a );
+		normalTs = normalize( lerp( normalTs, Unpack( Read( i, Normal2, UvSetsB.z, Normal2Turn, Normal2Shift ).rg ), w ) );
+		prm = lerp( prm, Read( i, Prm2, UvSetsB.y, Prm2Turn, Prm2Shift ), w );
+		prm.a *= paint.g;
+		glow *= Read( i, Flow, UvSetsC.y, FlowTurn, FlowShift ).r + Emissive.x;
+	}
+
+	/// Two colours by the vertex alpha with a fine one laid over them, lighter or darker around middle grey, near the camera.
+	void Overlaid( SurfaceInput<Varyings> i, float3 tint, float3 color, inout float3 albedo, inout float4 prm )
+	{
+		float w = i.Varyings.Color.a;
+		albedo = lerp( color, ToLinear( Read( i, Color2, UvSetsB.x, Color2Turn, Color2Shift ).rgb ), w );
+		float3 fine = ToLinear( At( i, Flow, UvSetsC.y, Uv( i, UvSetsC.y ) * DetailFactor.x ).rgb );
+		float metres = length( i.Position - i.Camera ) / 39.3701;
+		float far = saturate( ( metres - ( DetailFactor.y - DetailFactor.z ) ) / max( 2.0 * DetailFactor.z, 0.001 ) );
+		albedo = lerp( albedo < 0.5 ? 2.0 * albedo * fine : 1.0 - 2.0 * ( 1.0 - albedo ) * ( 1.0 - fine ), albedo, far ) * tint;
+		prm = lerp( prm, float4( ShapeB.x * 4.0, ShapeB.y, ShapeB.z, 1.0 ), w );
+	}
+
+	/// Three pictures, each for a distance of its own and tiled wider than the one before.
+	void ByDistance( SurfaceInput<Varyings> i, float3 tint, float3 color, float2 bumps, inout float3 albedo, inout float3 normalTs, inout float4 prm )
+	{
+		float metres = length( i.Position - i.Camera ) / 39.3701;
+		float2 t = saturate( ( metres - ( ShapeB.xy - ShapeB.zw ) ) / max( 2.0 * ShapeB.zw, 0.001 ) );
+		float2 wide = ShapeA.yz;
+		color = lerp( color, At( i, Color2, UvSetsB.x, Uv( i, UvSetsB.x ) * wide.x ).rgb, t.x );
+		albedo = ToLinear( lerp( color, At( i, Flow, UvSetsC.y, Uv( i, UvSetsC.y ) * wide.y ).rgb, t.y ) ) * tint;
+		bumps = lerp( bumps, At( i, Normal2, UvSetsB.z, Uv( i, UvSetsB.z ) * wide.x ).rg, t.x );
+		normalTs = Unpack( lerp( bumps, At( i, Normal3, UvSetsC.z, Uv( i, UvSetsC.z ) * wide.y ).rg, t.y ) );
+		// One texture holds the smoothness of all three.
+		float2 uv = Uv( i, UvSetsA.y );
+		float smoothness = lerp( lerp( prm.r, At( i, Prm, UvSetsA.y, uv * wide.x ).g, t.x ), At( i, Prm, UvSetsA.y, uv * wide.y ).b, t.y );
+		prm = float4( PbrFactor.x * 4.0, smoothness, 0.0, lerp( lerp( prm.a, 1.0, t.x ), 1.0, t.y ) );
+	}
+
+	static Texture3D Stack( MaterialTexture2D texture ) { return HedgehogStacks[NonUniformResourceIndex( texture.Slot )]; }
+
+	/// Reads a stack of pictures at a uv and a depth between 0, the first, and 1, the last. Always in full size, as in the game: in
+	/// a stack's smaller sizes its pictures are mixed with each other. Four samples a pixel instead of the game's one keep it from
+	/// flickering far away.
+	static float4 InStack( MaterialTexture2D texture, float3 at, float2 x, float2 y )
+	{
+		Texture3D stack = Stack( texture );
+		float2 a = x * 0.125 + y * 0.375, b = x * 0.375 - y * 0.125;
+		return 0.25 * ( stack.SampleLevel( He2Clamp, float3( frac( at.xy + a ), at.z ), 0 ) + stack.SampleLevel( He2Clamp, float3( frac( at.xy - a ), at.z ), 0 )
+			+ stack.SampleLevel( He2Clamp, float3( frac( at.xy + b ), at.z ), 0 ) + stack.SampleLevel( He2Clamp, float3( frac( at.xy - b ), at.z ), 0 ) );
+	}
+
+	/// The mountains on the horizon. Colour, normal and gloss are stacks of pictures of rock, grass, woods and so on; Detail says
+	/// which of them a place shows.
+	void Mountains( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float3 at = float3( i.Uv, Read( i, Detail, UvSetsC.x, DetailTurn, DetailShift ).r );
+		float3 bump = Unpack( InStack( Normal, at, i.UvDdx, i.UvDdy ).rg );
+		Finish( o, ToLinear( InStack( Color, at, i.UvDdx, i.UvDdy ).rgb ), World( i, bump ), InStack( Prm, at, i.UvDdx, i.UvDdy ), 0, 1 );
+	}
+
+	/// How far a picture that lies deeper slides below the surface as the eye moves, in uv for a depth of 1.
+	static float2 Below( SurfaceInput<Varyings> i )
+	{
+		float3 u = i.TangentU / max( length( i.TangentU ), 0.0001 ), v = i.TangentV / max( length( i.TangentV ), 0.0001 );
+		return float2( -dot( i.View, u ), dot( i.View, v ) ) / max( abs( dot( i.View, i.Normal ) ), 0.05 );
+	}
+
+	/// Ice: a skin over a second picture that lies deeper and that the bumps of the skin bend. Both hold linear light.
+	void Ice( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float4 skin = Read( i, Color, UvSetsA.x, ColorTurn, ColorShift );
+		float3 bump = Unpack( Read( i, Normal, UvSetsA.z, NormalTurn, NormalShift ).rg );
+		float3 inside = Read( i, Color2, UvSetsB.x, Color2Turn, Color2Shift, Below( i ) * ShapeA.x + bump.xy * ShapeA.y ).rgb;
+		Finish( o, lerp( inside, skin.rgb, skin.a ) * i.VertexTint.rgb, World( i, bump ), ReadPrm( i ), 0, 1 );
+	}
+
+	/// Where the eye's ray meets a relief below the surface, as a share of `slide`, the way across it takes down to the bottom.
+	/// Normal's alpha is the relief: 1 lies in the surface.
+	float Meets( SurfaceInput<Varyings> i, float2 uv, float2 slide, int steps )
+	{
+		float step = 1.0 / steps, level = 1, before = 1;
+		for ( int s = 0; s < steps; s++ )
+		{
+			uv += slide * step;
+			level -= step;
+			float height = i.SampleGrad( Normal, uv, i.UvDdx, i.UvDdy ).a;
+			if ( height > level )
+			{
+				// Between the last two steps, where the lines through their heights cross.
+				float over = level + step - before, under = height - level;
+				return max( 1.0 - level - step * under / max( over + under, 0.0001 ), step );
+			}
+			before = height;
+		}
+		return 1;
+	}
+
+	/// The sky lights clouds and mist `share` times as strongly as their colour lets it. The engine has one colour for sky and
+	/// sun; SunLight takes off again what the sun gets too much, going by SssMask, which nothing else needs here.
+	static void KeepSky( inout SurfaceOutput o, float share )
+	{
+		o.Albedo *= share;
+		o.SssMask = 1.0 / share;
+		o.Specular = false;
+	}
+
+	/// Mist lying over the land: billows with a relief, solid where it is deep and fading where the ground comes close behind.
+	void Mist( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float2 a, b, ripple;
+		float mix;
+		Currents( i, a, b, mix, ripple );
+		float facing = saturate( dot( i.Normal, i.View ) );
+		float2 slide = Below( i ) * ShapeC.x * saturate( 1.5 * facing + 0.5 );
+		int steps = int( lerp( 10.0 * ShapeC.y, 4.0, facing ) );
+		a += i.Uv;
+		b += i.Uv;
+		float2 across = float2( Meets( i, a, slide, steps ), Meets( i, b, slide, steps ) );
+		a += slide * across.x;
+		b += slide * across.y;
+
+		float4 color = lerp( i.SampleGrad( Color, a, i.UvDdx, i.UvDdy ), i.SampleGrad( Color, b, i.UvDdx, i.UvDdy ), mix );
+		float3 bump = lerp( Unpack( i.SampleGrad( Normal, a, i.UvDdx, i.UvDdy ).rg ), Unpack( i.SampleGrad( Normal, b, i.UvDdx, i.UvDdy ).rg ), mix );
+
+		// The relief also lies farther away than the flat mesh: metres along the ray, by how many the mesh lays out in a tile.
+		float tile = length( i.VaryingsDdx.Spot ) / max( length( i.UvDdx ), 0.000001 );
+		float deeper = length( slide ) * lerp( across.x, across.y, mix ) * tile;
+		float thick = dot( i.ScenePosition - i.Position, i.CameraDirection ) / 39.3701 + deeper * dot( i.View, i.CameraDirection );
+		float opacity = pow( saturate( thick / max( ShapeC.w * ( 2.0 - color.a ), 0.000001 ) ), ShapeC.z );
+
+		float3 own = ToLinear( color.rgb ) * i.Varyings.Color.rgb;
+		Finish( o, own * i.VertexTint.rgb, World( i, normalize( bump ) ), float4( 0, 0.5, 0, 1 ), 0, opacity * i.Varyings.Color.a * i.VertexTint.a );
+		const float3 bright = float3( 0.2125, 0.7154, 0.0721 );
+		float sky = lerp( ShapeD.z, ShapeD.w, saturate( ( dot( i.SunColor, bright ) - ShapeD.x ) / max( ShapeD.y, 0.000001 ) ) );
+		KeepSky( o, max( sky, 0.001 ) / max( dot( own, bright ), 0.001 ) );
+	}
+
+	/// A small cloud to stand on: fading at its outline, and lit through by the sky, most at its edge on the sunny side.
+	void SmallCloud( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float3 smooth = i.FrontFace ? i.Normal : -i.Normal;
+		float3 own = i.Varyings.Color.rgb * Diffuse.rgb;
+		float3 bump = Unpack( Read( i, Normal, UvSetsA.z, NormalTurn, NormalShift ).rg );
+		float opacity = i.Sample( Flow, OnBall( i, smooth ) ).a * i.Varyings.Color.a;
+		Finish( o, own * i.VertexTint.rgb, World( i, bump ), ReadPrm( i ), 0, opacity * i.VertexTint.a );
+		// The game goes by the sun's shadow, which isn't known here: the side away from the sun is always in it.
+		float sunny = smoothstep( -0.1, 0.1, -dot( smooth, i.SunDirection ) );
+		float through = ( pow( saturate( 1.0 - dot( smooth, i.View ) ), max( ShapeC.y, 0.00001 ) ) * ShapeC.x * sunny + ShapeC.z ) * ShapeC.w;
+		KeepSky( o, 1.0 + through / max( dot( own, 1.0 / 3.0 ), 0.001 ) );
+	}

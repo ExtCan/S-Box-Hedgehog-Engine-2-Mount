@@ -33,15 +33,15 @@ public sealed partial class ShadowMotion
 	/// <summary>Takes rings; every one fills the boost gauge a little. Nothing else does by itself.</summary>
 	public void AddRings( int amount )
 	{
-		Rings = Math.Clamp( Rings + amount, 0, (int)rules.Common.CapacityRings );
+		Rings = Math.Clamp( Rings + amount, 0, rules.Frontiers?.RingCapacity ?? (int)rules.Common.CapacityRings );
 		BoostGauge = Math.Clamp( BoostGauge + amount * rules.Boost.RecoveryByRing, 0, BoostGaugeMax );
 	}
 
 	/// <summary>Begins a boost on the ground if the button asks for it.</summary>
 	bool StartBoost()
 	{
-		if ( Boosting || (pressAge[2] > rules.Common.PriorityInputTime) || !Control || OnAmoeba ) return false;
-		if ( BoostGauge <= 0 )
+		if ( Boosting || (pressAge[2] > rules.Common.PriorityInputTime) || !Control || OnAmoeba || !Can( MotionAbilities.Boost ) ) return false;
+		if ( BoostGauge <= 0 || burntOut )
 		{
 			if ( Pressed( MotionButtons.Boost ) ) Tell( MotionEventKind.Sound, "sd_boost_fail" );
 			return false;
@@ -68,6 +68,11 @@ public sealed partial class ShadowMotion
 
 	void StepBoost( float dt )
 	{
+		if ( rules.Frontiers is not null )
+		{
+			StepFrontiersBoost( dt );
+			return;
+		}
 		if ( !Boosting ) return;
 		BoostGauge = MathF.Max( BoostGauge - rules.Boost.ConsumptionSpeed * dt, 0 );
 		boostTime += dt;
@@ -80,6 +85,11 @@ public sealed partial class ShadowMotion
 
 	void StepPowers( float dt )
 	{
+		if ( rules.Frontiers is not null )
+		{
+			StepFrontiersPowers();
+			return;
+		}
 		bool able = Control && State is not (MoveState.Damage or MoveState.Dead or MoveState.Ride);
 
 		if ( TimeStopped )
@@ -89,7 +99,7 @@ public sealed partial class ShadowMotion
 			else ChaosGauge -= rules.TimeStop.ConsumptionSpeed * rules.TimeStop.GaugeMax * dt;
 			if ( ChaosGauge < 1 ) ResumeTime();
 		}
-		else if ( able && ChaosGauge >= rules.TimeStop.GaugeMax && Pressed( MotionButtons.ChaosControl ) )
+		else if ( able && ChaosGauge >= rules.TimeStop.GaugeMax && Can( MotionAbilities.ChaosControl ) && Pressed( MotionButtons.ChaosControl ) )
 		{
 			TimeStopped = true;
 			stopWait = rules.TimeStop.StartMargin;
@@ -106,7 +116,7 @@ public sealed partial class ShadowMotion
 			spearHeld = 0;
 			return;
 		}
-		if ( (held & MotionButtons.ChaosSpear) != 0 )
+		if ( Can( MotionAbilities.ChaosSpear ) && (held & MotionButtons.ChaosSpear) != 0 )
 		{
 			// Held: one more target every tenth of a second.
 			spearHeld += dt;

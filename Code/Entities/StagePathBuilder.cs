@@ -43,8 +43,12 @@ sealed class StagePathBuilder
 	readonly Dictionary<Guid, (WorldObject Object, StageParameters P)> objects = new();
 	readonly Dictionary<Guid, PathLine> built = new();
 
-	public StagePathBuilder( IEnumerable<(WorldObject, string)> placements )
+	/// <summary>Circles and polygons lie flat around their object. Otherwise a circle begins at it and a polygon stands on it.</summary>
+	readonly bool around;
+
+	public StagePathBuilder( IEnumerable<(WorldObject, string)> placements, bool around = false )
 	{
+		this.around = around;
 		foreach ( var (source, parameters) in placements )
 			if ( source.Type.StartsWith( "Path" ) ) objects.TryAdd( source.Id, (source, new StageParameters( parameters )) );
 	}
@@ -112,18 +116,19 @@ sealed class StagePathBuilder
 				var side = p.Flag( set + "isReverse" ) ? -x : x;
 				var facing = p.Text( set + "normalType" ) switch { "NOR_OUTSIDE" => Facing.Outside, "NOR_INSIDE" => Facing.Centre, _ => Facing.Axis };
 				line.Closed = part >= 0.999f;
-				Arc( line, at + side * radius, -side, z, y, radius, radius, MathF.Tau * part, 0, 0, "", facing, 1 );
+				Arc( line, around ? at : at + side * radius, -side, z, y, radius, radius, MathF.Tau * part, 0, 0, "", facing, 1 );
 				break;
 			}
 			case "PathPolygon":
 			{
 				float w = p.Number( set + "width", 1 ) / 2, h = p.Number( set + "height", 1 );
-				var low = at + y * p.Number( set + "offsetHeight" );
+				var (far, up) = around ? (z, y) : (y, z);
+				var low = at + y * p.Number( set + "offsetHeight" ) - (around ? z * h / 2 : Vector3.Zero);
 				var corners = p.Is( set + "polygonType", "TRIANGLE_PATH" )
-					? new[] { low - x * w, low + y * h, low + x * w, low - x * w }
-					: new[] { low - x * w, low - x * w + y * h, low + x * w + y * h, low + x * w, low - x * w };
+					? new[] { low - x * w, low + far * h, low + x * w, low - x * w }
+					: new[] { low - x * w, low - x * w + far * h, low + x * w + far * h, low + x * w, low - x * w };
 				line.Closed = true;
-				for ( int i = 0; i + 1 < corners.Length; i++ ) Straight( line, corners[i], corners[i + 1], z, z, 0, step );
+				for ( int i = 0; i + 1 < corners.Length; i++ ) Straight( line, corners[i], corners[i + 1], up, up, 0, step );
 				break;
 			}
 			default: return null;

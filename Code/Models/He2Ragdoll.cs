@@ -104,7 +104,7 @@ sealed class He2Ragdoll
 		return name == "Reference" || name.StartsWith( "Free" ) || name.StartsWith( "Eff" ) || name.StartsWith( "Cos_" ) || name.EndsWith( "_end" ) || name.StartsWith( "HandItem" );
 	}
 
-	static readonly string[] HelperWords = ["_free", "EffectJet", "Muzzle", "Facial", "Brow", "Eye", "Mouth", "Cheek", "Lip", "Teeth", "Tongue", "Jaw", "Nose"];
+	static readonly string[] HelperWords = ["_free", "EffectJet", "Muzzle", "Facial", "Brow", "Eye", "Pupil", "FaceRoot", "Mouth", "Cheek", "Lip", "Teeth", "Tongue", "Jaw", "Nose"];
 
 	int Find( string name )
 	{

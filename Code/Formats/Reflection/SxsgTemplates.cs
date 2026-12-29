@@ -1,10 +1,5 @@
 namespace HedgehogEngine2.Formats;
 
-using System;
-using System.IO;
-using System.IO.Compression;
-using System.Text;
-
 /// <summary>
 /// The reflection templates of SONIC X SHADOW GENERATIONS (exe 0x6751AAA1), compiled into the mount: 1299 classes, the
 /// 613 gedit object types, 3 component types, the 87 known .rfl files and the 3 REF2 resource types with a fixed root
@@ -42,12 +37,5 @@ public static partial class SxsgTemplates
 	}
 
 	/// <summary>The uncompressed template text (format: <see cref="RflTemplates.Parse"/>).</summary>
-	public static string Text()
-	{
-		var deflated = Convert.FromBase64String( string.Concat( Packed ) );
-		using var inflater = new DeflateStream( new MemoryStream( deflated ), CompressionMode.Decompress );
-		using var text = new MemoryStream( deflated.Length * 6 );
-		inflater.CopyTo( text );
-		return Encoding.UTF8.GetString( text.GetBuffer(), 0, (int)text.Length );
-	}
+	public static string Text() => RflTemplates.Unpack( Packed );
 }

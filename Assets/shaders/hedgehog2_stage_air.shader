@@ -40,6 +40,9 @@ RenderState( DepthEnable, false );
 Texture2D g_tColorBuffer < Attribute( "ColorBuffer" ); SrgbRead( false ); >;
 TextureCube g_tStageSky < Attribute( "StageSky" ); SrgbRead( false ); >;
 bool StageShowSky < Attribute( "StageShowSky" ); Default( 0 ); >;
+float StageSkyAmount < Attribute( "StageSkyAmount" ); Default( 1.0 ); >;                     // how bright its picture is shown
+float4 StageDiscPlace < Attribute( "StageDiscPlace" ); Default4( 0.0, 0.0, 0.0, 2.0 ); >;    // direction to the disc of the sun, and the cosine at its edge
+float3 StageDiscColor < Attribute( "StageDiscColor" ); Default3( 0.0, 0.0, 0.0 ); >;
 
 #include "hedgehog2_stage_air.slangh"
 
@@ -49,6 +52,15 @@ bool StageShowSky < Attribute( "StageShowSky" ); Default( 0 ); >;
 	float4 color = g_tColorBuffer.SampleLevel( g_sPointClamp, uv, 0 );
 	float3 position = Depth::GetWorldPosition( i.vPositionSs.xy );
 	if ( Depth::GetNormalized( i.vPositionSs.xy ) > 0 ) color.rgb = StageAir( color.rgb, position );
-	else if ( StageShowSky ) color.rgb = g_tStageSky.SampleLevel( g_sTrilinearClamp, GameCube( normalize( position - g_vCameraPositionWs ) ), 0 ).rgb;
+	else if ( StageShowSky )
+	{
+		float3 look = position - g_vCameraPositionWs;
+		float distance = length( look );
+		look /= distance;
+		color.rgb = g_tStageSky.SampleLevel( g_sTrilinearClamp, GameCube( look ), 0 ).rgb * StageSkyAmount;
+		// The sun sets behind the horizon, which is a little lower than level.
+		if ( dot( look, StageDiscPlace.xyz ) > StageDiscPlace.w && look.z > -0.0125 ) color.rgb += StageDiscColor;
+		color.rgb = StageLowHaze( color.rgb, look, distance / Metre, position.z / Metre );
+	}
 	return color;
 }

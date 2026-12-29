@@ -15,7 +15,8 @@ static class StageSurfaces
 
 	public static bool Read( SceneTraceResult trace, out CollisionSurface surface )
 	{
-		surface = default;
+		// An island's ground and its plants aren't models: they know themselves what they are made of.
+		if ( IslandGround.Read( trace, out surface ) || PlantCollider.Read( trace, out surface ) ) return true;
 		if ( !trace.Hit || !trace.Shape.IsValid() || trace.GameObject?.Components.Get<StageGround>() is not { } ground ) return false;
 		if ( !shapes.TryGetValue( trace.Shape, out var list ) ) shapes.Add( trace.Shape, list = Match( trace.Shape, ground ) );
 		if ( trace.Triangle < 0 || trace.Triangle >= list.Length ) return false;

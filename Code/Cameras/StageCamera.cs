@@ -12,6 +12,25 @@ public abstract class StageCamera
 
 	protected CameraFields Fields => Source.Fields;
 
+	/// <summary>
+	/// How many times as far off as the game has it the player wants the camera. Those that stand somewhere, or run on a path,
+	/// stay where they are.
+	/// </summary>
+	public float Zoom { get; set; } = 1;
+
+	/// <summary>Whether it hangs on the player at a distance the player can change.</summary>
+	public bool Hangs { get; private set; }
+
+	/// <summary>A distance to the player from the placed object, as far as the player wants it.</summary>
+	protected float Far( string field )
+	{
+		Hangs = true;
+		return Fields.Number( field ) * Zoom;
+	}
+
+	/// <summary>Whether it looks for walls in its way by itself.</summary>
+	public virtual bool AvoidsWalls => Source is not null && Fields.Flag( "enableCollision" );
+
 	/// <summary>Called when the camera takes over, so nothing is left from the last time. <paramref name="from"/> is the view before.</summary>
 	public virtual void Start( in CameraPlayer player, CameraPose? from ) { }
 
@@ -22,6 +41,7 @@ public abstract class StageCamera
 	[
 		"CameraFollow", "CameraPan", "CameraFix", "CameraRailForwardView", "BossCameraRailForwardView", "CameraRailSideView", "CameraStandard",
 		"CameraPathMoveFollow", "CameraPoint", "CameraRailAnimation", "CameraVertical", "CameraTilt", "CameraRailDiving", "CameraFirstPerson",
+		"CameraRail", "CameraCyberStandard", "CameraCyberPrototype",
 	];
 
 	/// <summary>The camera a placed object stands for; null and the reason when there is none.</summary>
@@ -43,6 +63,8 @@ public abstract class StageCamera
 			"CameraTilt" => new TiltCamera(),
 			"CameraRailDiving" => new DivingCamera(),
 			"CameraFirstPerson" => new EyesCamera(),
+			"CameraRail" => new RunningCamera(),
+			"CameraCyberStandard" or "CameraCyberPrototype" => new CyberCamera(),
 			_ => null,
 		};
 		if ( camera is null )
@@ -93,7 +115,7 @@ sealed class OrbitCamera : StageCamera
 	public override CameraPose Step( in CameraPlayer player, float dt, CameraScene scene )
 	{
 		var pose = CameraPose.Around( Look( player ) + Fields.Vector( "targetOffset" ), CameraMath.Direction( Fields.Angle( "Yaw" ), Fields.Angle( "Pitch" ) ),
-			Fields.Number( "Distance" ), Fields.Angle( "Fovy" ) );
+			Far( "Distance" ), Fields.Angle( "Fovy" ) );
 		pose.Roll = Fields.Angle( "ZRot" );
 		Obstacles( ref pose, ref arm, player, dt, scene );
 		return pose;
@@ -186,7 +208,7 @@ sealed class RailCamera : StageCamera
 		// The path's own slope counts, then the offsets on top.
 		float slope = CameraMath.Elevation( -ahead, up );
 		var pose = CameraPose.Around( look, CameraMath.Direction( Fields.Angle( "azimuthOffsetDeg" ), slope + Fields.Angle( "elevationOffsetDeg" ), -ahead, up ),
-			Fields.Number( "distance" ), Fields.Angle( "fovy" ) );
+			Far( "distance" ), Fields.Angle( "fovy" ) );
 		(pose.Up, pose.Roll) = (up, Fields.Angle( "zRot" ));
 		Obstacles( ref pose, ref arm, player, dt, scene );
 		return pose;
@@ -208,6 +230,57 @@ sealed class RailCamera : StageCamera
 			var shift = Fields.Vector( name + "MoveLocalOffset" ) * CameraMath.Fraction( distance, min, max );
 			return left * shift.X + normal * shift.Y + tangent * shift.Z;
 		}
+	}
+}
+
+/// <summary><c>CameraRail</c>: runs on a path beside the player, or a set way ahead of them or behind, and turns to them.</summary>
+sealed class RunningCamera : StageCamera
+{
+	protected override IEnumerable<string> Paths => [Fields.Text( "pathName" )];
+
+	public override CameraPose Step( in CameraPlayer player, float dt, CameraScene scene )
+	{
+		var path = PathOf( scene );
+		return CameraPose.Between( path.At( path.Nearest( player.Position ) + Fields.Number( "pathOffset" ), out _, out _ ), Look( player ), Fields.Angle( "fovy" ) );
+	}
+}
+
+/// <summary>
+/// <c>CameraCyberStandard</c>: the camera behind the player, only that it looks along a path instead of the way they run. Its
+/// numbers have the names of that camera's and are used the same way; the game's own code for it can't be read.
+/// </summary>
+sealed class CyberCamera : StageCamera
+{
+	float at, rise;
+	Vector3 back;
+	bool started;
+	CameraArm arm;
+
+	protected override IEnumerable<string> Paths => [Fields.Text( "pathName" )];
+
+	public override void Start( in CameraPlayer player, CameraPose? from ) => (started, arm) = (false, default);
+
+	public override CameraPose Step( in CameraPlayer player, float dt, CameraScene scene )
+	{
+		var path = PathOf( scene );
+		at = started ? path.Nearest( player.Position, at, 5 + player.Velocity.Length() * dt * 4 ) : path.Nearest( player.Position );
+		path.At( at + Fields.Number( "pathOffset" ), out var ahead, out _ );
+		if ( Fields.Flag( "reversePathFront" ) ) ahead = -ahead;
+		var sky = -player.Down;
+		var level = CameraMath.Normal( CameraMath.Flat( -ahead, sky ), started ? back : CameraMath.Normal( CameraMath.Flat( -player.Facing, sky ), CameraMath.Beside( sky ) ) );
+		var wanted = CameraMath.Rotate( level, sky, Fields.Angle( "azimuthOffset" ) );
+		float slope = CameraMath.Elevation( -ahead, sky ) + Fields.Angle( "elevationOffset" );
+		if ( started )
+		{
+			back = CameraMath.Rotate( back, sky, CameraMath.AngleAbout( sky, back, wanted ) * CameraMath.RateWeight( Fields.Number( "azimuthSensitivity" ), dt ) );
+			rise += (slope - rise) * CameraMath.RateWeight( Fields.Number( slope > rise ? "elevationUpSensitivity" : "elevationDownSensitivity" ), dt );
+		}
+		else (back, rise, started) = (wanted, slope, true);
+
+		var pose = CameraPose.Around( player.Position + sky * Fields.Number( "targetUpOffset" ), Vector3.Normalize( back * MathF.Cos( rise ) + sky * MathF.Sin( rise ) ), Far( "distance" ), Fields.Angle( "fovy" ) );
+		(pose.Up, pose.Roll) = (sky, Fields.Angle( "zRot" ));
+		arm.Step( ref pose, player, scene.World, dt );
+		return pose;
 	}
 }
 
@@ -249,7 +322,7 @@ sealed class SideCamera : StageCamera
 		// Azimuth 0 is the right side of the path, from where running along it goes to the right of the picture.
 		var direction = CameraMath.Direction( Fields.Angle( "azimuth" ) - MathF.PI / 2, Fields.Angle( "elevation" ), ahead, up );
 		var right = CameraMath.Normal( Vector3.Cross( up, direction ), ahead );
-		float distance = Fields.Number( "distance" ), view = Fields.Angle( "fovy" ), tall = MathF.Tan( view / 2 ) * distance, wide = tall * Aspect;
+		float distance = Far( "distance" ), view = Fields.Angle( "fovy" ), tall = MathF.Tan( view / 2 ) * distance, wide = tall * Aspect;
 
 		var middle = player.Position;
 		var off = middle - on;
@@ -261,7 +334,7 @@ sealed class SideCamera : StageCamera
 			middle -= across * Vector3.Dot( off, across );
 		}
 
-		float y = Vector3.Dot( middle, up ), ground = Vector3.Dot( on, up );
+		float y = Vector3.Dot( middle, up );
 		float speed = Vector3.Dot( player.Velocity, right );
 		if ( !started )
 		{
@@ -276,13 +349,11 @@ sealed class SideCamera : StageCamera
 		float above = Fields.Number( "upScrollRatio" ) * tall, below = Fields.Number( "downScrollRatio" ) * tall, goal = height.Value;
 		if ( y - goal > above ) goal = y - above;
 		else if ( goal - y > below ) goal = y + below;
-		float highest = Fields.Number( "limitUpScrollDistance" ), lowest = Fields.Number( "limitDownScrollDistance" );
-		if ( highest != 0 ) goal = MathF.Min( goal, ground + MathF.Abs( highest ) );
-		if ( lowest != 0 ) goal = MathF.Max( goal, ground - MathF.Abs( lowest ) );
+		// The game never reads limitUpScrollDistance and limitDownScrollDistance: many of its cameras go by a path far below.
 		height.Step( goal, 30, dt );
 		// A long fall is faster than the spring; the player must not leave the picture.
 		float edge = tall * 0.8f;
-		if ( MathF.Abs( y - height.Value ) > edge && highest == 0 && lowest == 0 ) height.Value = y - MathF.Sign( y - height.Value ) * edge;
+		if ( MathF.Abs( y - height.Value ) > edge ) height.Value = y - MathF.Sign( y - height.Value ) * edge;
 
 		var pose = CameraPose.Around( middle + right * shown.Value + up * (height.Value - y), direction, distance, view );
 		pose.Up = up;
@@ -325,7 +396,7 @@ sealed class PathCamera : StageCamera
 		var way = line - look;
 		float apart = way.Length(), reach = Fields.Number( "toPlayerOffset" );
 		look = apart <= reach ? line : look + way * (reach / apart);
-		var pose = CameraPose.Around( look + Fields.Vector( "targetOffset" ), CameraMath.Direction( azimuth, elevation ), Fields.Number( "Distance" ), Fields.Angle( "Fovy" ) );
+		var pose = CameraPose.Around( look + Fields.Vector( "targetOffset" ), CameraMath.Direction( azimuth, elevation ), Far( "Distance" ), Fields.Angle( "Fovy" ) );
 		pose.Roll = Fields.Angle( "ZRot" );
 		Obstacles( ref pose, ref arm, player, dt, scene );
 		return pose;
@@ -347,7 +418,7 @@ sealed class PointCamera : StageCamera
 		// Right at the middle every direction is as good; stay.
 		if ( started && away.Length() < 0.01f ) return last;
 		started = true;
-		return last = CameraPose.Around( look, CameraMath.Normal( away, -player.Facing ), Fields.Number( "distance" ), Fields.Angle( "fovy" ) );
+		return last = CameraPose.Around( look, CameraMath.Normal( away, -player.Facing ), Far( "distance" ), Fields.Angle( "fovy" ) );
 	}
 }
 
@@ -407,7 +478,7 @@ sealed class VerticalCamera : StageCamera
 		// The offset raises the eye, and the point looked at to where the player is nearest to the line of sight.
 		var raised = CameraMath.Rotate( direction, CameraMath.Normal( Vector3.Cross( direction, axis ), Vector3.UnitX ), Fields.Angle( "elevationOffsetDeg" ) );
 		var look = middle + raised * Vector3.Dot( player.Position - middle, raised );
-		var pose = CameraPose.Around( look, raised, Fields.Number( "distance" ), Fields.Angle( "fovy" ) );
+		var pose = CameraPose.Around( look, raised, Far( "distance" ), Fields.Angle( "fovy" ) );
 		// Here the offset is in the picture's directions, not in the player's.
 		var offset = Fields.Vector( "playerOffset" );
 		var right = CameraMath.Normal( Vector3.Cross( CameraMath.Up, raised ), Vector3.UnitX );
@@ -436,7 +507,7 @@ sealed class TiltCamera : StageCamera
 		}
 		var eye = Source.Position + up * (height + Fields.Number( "lineOffset" ));
 		return Fields.Is( "positionMode", "POS_MODE_MAINTAIN_DISTANCE" )
-			? CameraPose.Around( look, CameraMath.Normal( eye - look, -Source.Ahead ), Fields.Number( "distance" ), Fields.Angle( "fovy" ) )
+			? CameraPose.Around( look, CameraMath.Normal( eye - look, -Source.Ahead ), Far( "distance" ), Fields.Angle( "fovy" ) )
 			: CameraPose.Between( eye, look, Fields.Angle( "fovy" ) );
 	}
 }
@@ -455,7 +526,7 @@ sealed class DivingCamera : StageCamera
 	{
 		var path = PathOf( scene );
 		var on = path.At( path.Nearest( player.Position ), out var tangent, out var normal );
-		float wanted = Fields.Number( player.IsBoosting ? "distanceBoost" : "distance" );
+		float wanted = Far( player.IsBoosting ? "distanceBoost" : "distance" );
 		if ( !started ) (distance, started) = (new CameraSpring( wanted ), true);
 		distance.Step( wanted, 8, dt );
 		var pose = CameraPose.Around( on + (player.Position - on) * Fields.Number( "horzFollowRate" ), -tangent, distance.Value, Fields.Angle( "fovy" ) );

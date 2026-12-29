@@ -15,6 +15,10 @@ public sealed class StageEnvironment : Component, Component.ExecuteInEditor
 	[Property] public DirectionalLight Sun { get; set; }
 	[Property] public IndirectLightVolume[] LightField { get; set; } = [];
 
+	/// <summary>The light fields and reflections worked out with a calculated sky, which get brighter and darker with it.</summary>
+	[Property] public IndirectLightVolume[] SkyField { get; set; } = [];
+	[Property] public EnvmapProbe[] SkyProbes { get; set; } = [];
+
 	/// <summary>Takes the look of this number and ignores the areas; -1 lets the areas decide.</summary>
 	[Property] public int ForcedLook { get; set; } = -1;
 
@@ -26,7 +30,7 @@ public sealed class StageEnvironment : Component, Component.ExecuteInEditor
 	StageLook from;
 	int look = -1;
 	float mixed = 1, seconds = 1;
-	Vector3 ambient = new( -1 );
+	Vector3 ambient = new( -1 ), daylight;
 	readonly Dictionary<Light, Color> lamps = new();
 	float lampBrightness = 1;
 	CameraComponent seer;
@@ -104,11 +108,16 @@ public sealed class StageEnvironment : Component, Component.ExecuteInEditor
 			var color = Look.Sun ? new Color( sun.Color.x, sun.Color.y, sun.Color.z ) : Color.Black;
 			if ( Sun.LightColor != color ) Sun.LightColor = color;
 		}
-		if ( Look.Ambient != ambient )
+		if ( Look.Ambient != ambient || Look.Daylight != daylight )
 		{
-			ambient = Look.Ambient;
+			(ambient, daylight) = (Look.Ambient, Look.Daylight);
 			foreach ( var volume in LightField )
 				if ( volume.IsValid() ) volume.RuntimeTint = new Color( ambient.x, ambient.y, ambient.z );
+			var sky = ambient * daylight;
+			foreach ( var volume in SkyField )
+				if ( volume.IsValid() ) volume.RuntimeTint = new Color( sky.x, sky.y, sky.z );
+			foreach ( var probe in SkyProbes )
+				if ( probe.IsValid() ) probe.TintColor = new Color( daylight.x, daylight.y, daylight.z );
 		}
 		if ( Look.LampBrightness == lampBrightness ) return;
 		if ( lamps.Count == 0 )

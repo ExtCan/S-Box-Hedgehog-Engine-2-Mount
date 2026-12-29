@@ -33,6 +33,9 @@ sealed class LookPart
 	/// <summary>Mount path of the solid shape the game made for the model, or null.</summary>
 	public string Collision;
 
+	/// <summary>Where the part is, seen from its object.</summary>
+	public Transform Place => He2Space.Transform( Position, ObjectTransform.EulerToQuaternion( Turn * (MathF.PI / 180) ), Scale );
+
 	public bool IsPlain => Position == default && Turn == default && Scale == System.Numerics.Vector3.One;
 }
 
@@ -56,9 +59,16 @@ sealed class ObjectFiles( He2Mount host, Func<string, string> model, Func<string
 	public StageParameters Gismo( string name )
 	{
 		if ( gismos.TryGetValue( name, out var known ) ) return known;
-		var text = find( name, "gismod" ) is { } entry ? StageParameters.Write( RflFile.Read( entry, SxsgTemplates.Get() ).Root ) : "";
+		var text = find( name, "gismod" ) is { } entry ? StageParameters.Write( RflFile.Read( entry, host.Templates ).Root ) : "";
 		return gismos[name] = new StageParameters( text );
 	}
+
+	/// <summary>
+	/// Whether common objects look the way they do on islands. Shadow Generations says so in each object's settings; Sonic
+	/// Frontiers doesn't, there an island's archives just have no other models.
+	/// </summary>
+	public bool IsIsland => isIsland ??= Model( "cmn_obj_dashpanel" ) is null;
+	bool? isIsland;
 
 	/// <summary>The world the stage belongs to: <c>w01</c> to <c>w20</c>.</summary>
 	public string World => world;
@@ -71,7 +81,7 @@ sealed class ObjectFiles( He2Mount host, Func<string, string> model, Func<string
 /// Which models an object of the game consists of, by class and settings. Model names and the choices between them are the
 /// ones the game itself uses for them.
 /// </summary>
-static class ObjectLooks
+static partial class ObjectLooks
 {
 	/// <summary>Rings float half a metre above their place; the game's code adds this, no file has it.</summary>
 	public const float RingHeight = 0.5f;
@@ -81,6 +91,10 @@ static class ObjectLooks
 
 	/// <summary>How far below the end of its wire an up reel's handle is held, from the game's code.</summary>
 	public const float HandleHeight = 1.1f;
+	/// <summary>How much longer than its length says the wire of a pulley is that hangs in the air, metres.</summary>
+	public const float AirWire = 2;
+	/// <summary>A Pulley's stand is on the edge of a roof with its wheel out over it: that far behind the object hangs the wire, in front of the wall. Metres.</summary>
+	public const float WireBehind = 0.5f;
 
 	public static ObjectKind KindOf( string type )
 	{
@@ -94,7 +108,7 @@ static class ObjectLooks
 				or "MPLFakerGenerator" or "BeesGenerator" or "AmoebaTargetGenerator" or "AmoebaBlockGenerator" or "PBDSafeArea" or "DistSpaceExitSoundPlayer" or "RailSwitchPathController"
 				or "PBDMeteoriteHockeyWall" or "PBDFireBeamTarget" or "PBDMeteoBeamPlace" => ObjectKind.Unseen,
 			"Particle" or "PointLight" or "Flaming" or "EffectPhotonDashPath" or "PhotonDashRing" or "MOLPhotonDashRing" or "SmallBattery" or "DoomsEyeFloorEffectObject" or "CoreMachoTornado"
-				or "WhiteSpaceParticleVolume" or "BrokenBattery" or "AmoebaSwamp" => ObjectKind.Effect,
+				or "WhiteSpaceParticleVolume" or "BrokenBattery" or "AmoebaSwamp" or "ChainBooster" => ObjectKind.Effect,
 			"Beetle" or "GunHunter" or "EggFlapper" or "EggGunner" or "Man" or "EggpawnFc" or "EggPawn" or "Twister" or "Chaospillar" or "Chaosfly" or "Chaosflycell" or "EggFlyer" or "Soldier"
 				or "BeetonFC" or "Rhinoliner" or "DoomsEye" or "Comet" or "EggTank" or "Motora" or "EggGuardian" or "GunHelicopterSmall" or "GunHelicopterBig" or "Flash" or "CoreMacho" or "Salvo"
 				or "Rouge" or "OrbotCubot" or "Omega" or "Maria" or "Gerald" or "Big" or "Biolizard" or "BiolizardIkura" or "BiolizardEngine" or "Metaloverload" or "MOLEnemy" or "MOLMine" or "Mephiles"
@@ -102,6 +116,9 @@ static class ObjectLooks
 			_ => ObjectKind.Unknown,
 		};
 	}
+
+	/// <summary>Half a turn about the upright. Dash panels, ramps and some others are made looking back at whoever comes, and the game's code turns them round.</summary>
+	public static System.Numerics.Vector3 About => new( 0, 180, 0 );
 
 	/// <summary>The parts of an object; empty when it has nothing to see or none of its models is in the files.</summary>
 	public static List<LookPart> Of( string type, StageParameters p, ObjectFiles files )
@@ -118,7 +135,7 @@ static class ObjectLooks
 		// White Space has its own copy of several objects that look the same.
 		if ( type.StartsWith( "WhiteSpace" ) && type is "WhiteSpaceSpring" or "WhiteSpaceUpReel" or "WhiteSpaceSwitchUsual" ) type = type["WhiteSpace".Length..];
 
-		bool island = p.Is( "visual", "ISL" ) || p.Is( "type", "ISL" ) || p.Is( "modelType", "Isl" );
+		bool island = files.IsIsland || p.Is( "visual", "ISL" ) || p.Is( "type", "ISL" ) || p.Is( "modelType", "Isl" );
 		string cmn = island ? "cmnisl_obj_" : "cmn_obj_";
 		string w = files.World;
 
@@ -157,16 +174,16 @@ static class ObjectLooks
 			case "DashRing":
 				Add( Choice( p.Text( "visual" ), "DashRing", "RainbowRing", "WaterDashRing", "WaterDashRingSV", "IslDashRing", "IslRainbowRing" ) switch
 				{
-					0 => "cmn_obj_dashring", 1 => "cmn_obj_rainbowring", 2 or 3 => "cmn_obj_waterdashring", 4 => "cmnisl_obj_dashring", 5 => "cmnisl_obj_rainbowring", _ => "",
+					0 => cmn + "dashring", 1 => cmn + "rainbowring", 2 or 3 => "cmn_obj_waterdashring", 4 => "cmnisl_obj_dashring", 5 => "cmnisl_obj_rainbowring", _ => "",
 				} );
 				break;
 			case "MOLAttackChanceRing" or "PBDAttackChanceRing": Add( "cmn_obj_rainbowring" ); break;
 			case "DashPanel":
 				if ( p.Flag( "isVisible" ) || !p.Has( "speed" ) )
-					Add( p.Text( "visual" ).StartsWith( "WaterDashRing" ) ? "cmn_obj_waterdashring_arch" : cmn + "dashpanel" );
+					Add( p.Text( "visual" ).StartsWith( "WaterDashRing" ) ? "cmn_obj_waterdashring_arch" : cmn + "dashpanel" ).Turn = About;
 				break;
-			case "DashRoller": if ( p.Flag( "isVisible" ) ) Add( cmn + "dashroller" + (p.Is( "visual", "GR" ) ? "_GR" : p.Is( "visual", "SV" ) ? "_SV" : "") ); break;
-			case "Spring":
+			case "DashRoller": if ( p.Flag( "isVisible" ) ) Add( cmn + "dashroller" + (p.Is( "visual", "GR" ) ? "_GR" : p.Is( "visual", "SV" ) ? "_SV" : "") ).Turn = About; break;
+			case "Spring" or "IslandSpring":
 				if ( !p.Flag( "isVisible" ) ) break;
 				if ( p.Is( "visual", "Sky" ) )
 				{
@@ -176,14 +193,26 @@ static class ObjectLooks
 				else if ( p.Is( "visual", "Water" ) ) Add( "cmn_obj_waterspring" );
 				else Add( cmn + "spring" );
 				break;
-			case "SpringEgg": if ( p.Flag( "isVisible" ) ) Add( p.Is( "visual", "Sky" ) && !island ? "cmn_obj_springeggair" : cmn + "springegg" ); break;
+			// Sonic Frontiers, whose have no type, has no other model for those in the air.
+			case "SpringEgg": if ( p.Flag( "isVisible" ) ) Add( p.Is( "visual", "Sky" ) && p.Has( "type" ) && !island ? "cmn_obj_springeggair" : cmn + "springegg" ); break;
 			case "WideSpring": if ( p.Flag( "isVisible" ) || !p.Values.ContainsKey( "isVisible" ) ) Add( cmn + "widespring" ); break;
 			case "SpringPole": Add( cmn + "springpole" ); break;
 			case "TrapSpring": Add( p.Is( "visual", "WaterTrapSpring" ) ? "cmn_obj_watertrapspring" : "cmn_obj_trapspring" ); break;
-			case "JumpBoard": Add( cmn + "jumppanel30" + (p.Is( "size", "SIZE_S" ) ? "S" : p.Is( "size", "SIZE_L" ) ? "L" : "M") ); break;
-			case "JumpBoardSurf": Add( "cmn_obj_waterjumpboard" ); break;
-			case "JumpBoardW6": Add( "w06_obj_ds_jumpboard" ); break;
-			case "JumpSelector": Add( "cmn_obj_jumpselector" ); break;
+			// A ramp begins where its object is and rises from there: the game moves the models forward by about half their length.
+			case "JumpBoard":
+			{
+				var (size, forward) = p.Text( "size" ) switch { "SIZE_S" => ("S", 0.78f), "SIZE_L" => ("L", 2.604f), _ => ("M", 1.2f) };
+				Add( cmn + "jumppanel30" + size, z: forward ).Turn = About;
+				break;
+			}
+			case "JumpBoardSurf":
+			{
+				var ramp = Add( "cmn_obj_waterjumpboard", z: 2.604f );
+				(ramp.Turn, ramp.Scale) = (About, new( 1.5f ));
+				break;
+			}
+			case "JumpBoardW6": Add( "w06_obj_ds_jumpboard" ).Turn = new( 30, 180, 0 ); break; // a level plate, tilted
+			case "JumpSelector": Add( cmn + "jumpselector" ); break;
 			case "GrindBooster": if ( p.Flag( "isVisible" ) ) Add( cmn + "grindbooster" ); break;
 			case "GrindBoosterW2": if ( p.Flag( "isVisible" ) ) Add( island ? "cmnisl_obj_grindbooster" : "w02_obj_grindbooster_railcanyon" ); break;
 
@@ -200,6 +229,8 @@ static class ObjectLooks
 				Add( "cmn_obj_thorn", part: "Spikes" ).Shape = paving;
 				break;
 			}
+			// Sonic Frontiers' model is only the socket. Its beam is an effect, which the object plays itself.
+			case "LaserFence" when !p.Has( "visual" ): Add( cmn + "laserfence" ); break;
 			case "LaserFence":
 			{
 				// One model of the game, here as two: the beam goes on and off, its socket stays.
@@ -226,13 +257,13 @@ static class ObjectLooks
 			case "PointMarker":
 			{
 				bool side = p.Text( "StageType" ).StartsWith( "SIDEVIEW" );
-				float half = p.Number( "Width" ) / 2;
-				if ( side ) Add( cmn + "pointmarkerSV" ).Turn = p.Is( "StageType", "SIDEVIEW_REV" ) ? new( 0, 180, 0 ) : default;
+				float half = p.Number( "Width" ); // from the middle to each post
+				if ( side ) Add( cmn + "pointmarkerSV", 0.5f ).Turn = About;
 				else
 				{
-					// The arms reach outwards, away from the line between the posts.
-					Add( cmn + "pointmarkerL", half, part: "Left" );
-					Add( cmn + "pointmarkerR", -half, part: "Right" );
+					// The lamps look at each other, with the laser between them.
+					Add( cmn + "pointmarkerL", -half, part: "Left" );
+					Add( cmn + "pointmarkerR", half, part: "Right" );
 					Add( cmn + "pointlaser", part: "Laser" ).Scale = new( half * 2, 1, 1 );
 				}
 				break;
@@ -242,27 +273,28 @@ static class ObjectLooks
 			case "UpReel":
 			{
 				float length = p.Number( "length" );
-				// The game's code turns the stand round and moves it back, so that its wheel is where the object is, and
-				// hangs the handle under the end of the wire by its hook.
-				Add( cmn + "upreel_stand", 0, 0, -0.5f ).Turn = new( 0, 180, 0 );
-				Add( cmn + "upreel_handle", 0, -length - HandleHeight, 0, "Handle" );
-				Add( cmn + "upreel_wire", 0, -length, 0, "Wire" ).Shape = FormattableString.Invariant( $"stretch Cos_top 0 {length}" );
+				// The game's code turns the stand round and moves it back. The wire comes off its wheel, and the handle hangs under
+				// the end of the wire by its hook.
+				Add( cmn + "upreel_stand", 0, 0, -WireBehind ).Turn = new( 0, 180, 0 );
+				Add( cmn + "upreel_handle", 0, -length - HandleHeight, -WireBehind, "Handle" );
+				Add( cmn + "upreel_wire", 0, -length, -WireBehind, "Wire" ).Shape = FormattableString.Invariant( $"stretch Cos_top 0 {length}" );
 				break;
 			}
 			case "UpReelRadi":
 			{
 				float length = p.Number( "length" );
-				Add( "w06_obj_ds_upreel_body" );
-				Add( "w06_obj_ds_upreel_handle", 0, -length, 0, "Handle" );
+				Add( "w06_obj_ds_upreel_body" ).Turn = About;
+				Add( "w06_obj_ds_upreel_handle", 0, -length - AirWire - HandleHeight, 0, "Handle" );
+				Add( "w06_obj_ds_upreel_wire", 0, -length - AirWire, 0, "Wire" ).Shape = FormattableString.Invariant( $"stretch Cos_top 0 {length + AirWire}" );
 				break;
 			}
 			case "Pulley": Add( cmn + "pulley", part: "Handle" ); break;
 			case "PulleyColumn":
 			{
-				Add( cmn + "pulleystandA" );
+				Add( cmn + "pulleystandA" ).Turn = About;
 				int height = p.Whole( "height" );
-				for ( int i = 0; i < height; i++ ) Add( cmn + "pulleystandB", 0, -2.67f - i );
-				Add( cmn + "pulleystandC", 0, -2.17f - height );
+				for ( int i = 0; i < height; i++ ) Add( cmn + "pulleystandB", 0, -2.65f - i ).Turn = About;
+				Add( cmn + "pulleystandC", 0, -2.15f - height ).Turn = About;
 				break;
 			}
 			case "Pole":
@@ -286,6 +318,8 @@ static class ObjectLooks
 					Add( cmn + "fan_top", part: "Blades" );
 				}
 				break;
+			// Sonic Frontiers has no second, lit model for it. Its button goes down in a motion.
+			case "SwitchUsual" when !p.Has( "visual" ): Add( cmn + (island ? "switchusual" : "switch"), part: "Button" ); break;
 			case "SwitchUsual" or "SwitchSetLayer":
 				Add( island ? "cmnisl_obj_switchusual" : "cmn_obj_switch", part: "Off" );
 				if ( !island ) Add( "cmn_obj_switch_on", part: "On" );
@@ -298,6 +332,11 @@ static class ObjectLooks
 			case "CollectionBoxGear": Add( "cmn_obj_gearkey" + (p.Is( "visual", "Blue" ) ? "b" : p.Is( "visual", "Green" ) ? "g" : "y") ); break;
 			case "TimeRecover" or "WhiteSpaceClock":
 				Add( "cmn_obj_timer_" + (p.Text( type == "TimeRecover" ? "colorType" : "type" ) switch { "Blue" => "05s", "Yellow" => "10s", "Red" => "20s", _ => "01s" }) );
+				break;
+			// Sonic Frontiers' walls are 5, 10 or 20 metres wide.
+			case "AirWall" or "AirWallNoID" when p.Has( "wallType" ):
+				Add( "cmnisl_obj_airwall" + Choice( p.Text( "wallType" ), "NORMAL_WALL", "PARKOUR_WALL", "AMY_WALL", "KNUCKLES_WALL", "TAILS_WALL" ) switch { 0 => "01_", 1 => "02_", 2 => "_amy", 3 => "_knuckles", _ => "_tails" }
+					+ "ABC"[Choice( p.Text( "size" ), "SMALL", "MIDDLE", "LARGE" )] );
 				break;
 			case "AirWall":
 				Add( $"cmnisl_obj_wallclimb0{(p.Is( "genreType", "FRONTSIDE" ) ? 2 : p.Is( "genreType", "FRONT" ) ? 3 : 1)}_{(p.Is( "sizeType", "SMALL" ) ? 'a' : 'b')}" );
@@ -332,10 +371,13 @@ static class ObjectLooks
 			case "DestructibleFloorWithPiller":
 			{
 				var tall = p.Is( "height", "HEIGHT_10M" ) ? "10m" : p.Is( "height", "HEIGHT_5M" ) ? "5m" : "3m";
-				Add( $"w02_brk_scaffold0{(p.Is( "type", "RAIL" ) ? 1 : 2)}A_{tall}" );
+				// "02" has a rail along the top, "B" is the one that can break. Both kinds of models lie across the way.
+				Add( $"w02_brk_scaffold0{(p.Is( "type", "RAIL" ) ? 2 : 1)}{(StageBehaviours.CanCollapse( p ) ? 'B' : 'A')}_{tall}" ).Turn = new( 0, -90, 0 );
 				break;
 			}
-			case "DestructibleBridge": Add( $"w02_brk_breakablebridge_0{Choice( p.Text( "type" ), "RAIL", "FLOOR", "ALL", "ALL_20M", "ALL_30M" ) + 1}" ); break;
+			case "DestructibleBridge":
+				Add( $"w02_brk_breakablebridge_0{Choice( p.Text( "type" ), "RAIL", "FLOOR", "ALL", "ALL_20M", "ALL_30M" ) + 1}", y: 0.5f ).Turn = new( 0, 90, 0 );
+				break;
 			case "BigDoor": Add( p.Is( "modelType", "BIGDOOR02" ) ? "w02_obj_bigdoor_02" : "w02_obj_bigdoor_01", part: "Leaf" ); break;
 			case "SmallDoor": Add( "w02_obj_smalldoor", part: "Leaf" ); break;
 			case "BigCannon": Add( "w02_obj_bigcannon" ); break;
@@ -368,7 +410,11 @@ static class ObjectLooks
 			case "StainedGlass": Add( "w03_brk_stainedglass" ); break;
 			case "OldCastleDoor": Add( "w03_obj_door" ); break;
 			case "Eagle": Add( "w03_obj_eagle" ); break;
-			case "WindRoad": Add( "w03_obj_windroad_start" ); break;
+			case "WindRoad":
+				// The two ends, which the road puts where its path begins and stops.
+				Add( "w03_obj_windroad_start", part: "Start" );
+				Add( "w03_obj_windroad_end", part: "End" );
+				break;
 			case "WindRoadSwitch": Add( "w03_obj_windswitch" ); break;
 
 			// Sunset Heights
@@ -437,6 +483,7 @@ static class ObjectLooks
 				break;
 
 			// Tokyo
+			case "Car" when p.Has( "carType" ): Add( "w9_obj_car_" + "abc"[Choice( p.Text( "carType" ), "MINIVAN", "HATCHBACK", "VAN" )] ); break;
 			case "Car":
 			{
 				var name = Choice( p.Text( "sizeType" ), "SIZE_A", "SIZE_B", "SIZE_C", "SIZE_D", "SIZE_E", "SIZE_F", "SIZE_G" ) switch
@@ -476,6 +523,8 @@ static class ObjectLooks
 			case "MPLBombPillar": Add( "w13_brk_bombpillar_base" ); Add( "w13_brk_bombpillar", part: "Pillar" ); break;
 			case "PBDFloorBlock": Add( "w14_obj_bigshadowfloor01a" ); break;
 			case "PBDFinalDoomsEyeRoad": Add( $"w14_obj_steeltunnel{Math.Clamp( p.Whole( "no", 1 ), 1, 14 ):00}a" ); break;
+
+			default: Frontiers( type, p, files, Add ); break;
 		}
 		return parts;
 	}
@@ -485,7 +534,7 @@ static class ObjectLooks
 	{
 		if ( type is "DestructibleWall" or "WhiteSpaceDestructibleWall" ) return p.Vector( "scale", System.Numerics.Vector3.One );
 		var name = type is "NormalFloor" or "ThroughFloor" or "GravityFloor" or "AmoebaFloor" or "DistortionNormalFloor" or "WhiteSpaceNormalFloor" or "Slope" ? "modelScale"
-			: type is "Gismo" or "Balloon" or "SwitchableMotionObject" or "SpearSwitch" or "Door" or "StageGate" or "BossGate" or "CollectionItemBox" ? "scale" : null;
+			: type is "Gismo" or "Balloon" or "SwitchableMotionObject" or "SpearSwitch" or "Door" or "StageGate" or "BossGate" or "CollectionItemBox" or "AirCube" or "PortalGate" ? "scale" : null;
 		float scale = name is null ? 1 : p.Number( name, 1 );
 		return new( scale, scale, scale );
 	}

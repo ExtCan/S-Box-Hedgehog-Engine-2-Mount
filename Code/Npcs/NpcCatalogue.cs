@@ -11,12 +11,18 @@ namespace HedgehogEngine2;
 /// <param name="Type">The component that is its brain.</param>
 sealed record NpcKind( string Name, string Title, string Group, string Archive, string Model, Type Type )
 {
+	/// <summary>The game it is from.</summary>
+	public string Game { get; init; } = "shadowgenerations";
+
 	/// <summary>State machine, when it isn't called like the model.</summary>
 	public string Machine { get => machine ?? Model; init => machine = value; }
 	readonly string machine;
 
-	/// <summary>Its prefab. The menu shows the file's name until it has built the entry, and with the picture at hand it never does.</summary>
-	public string File => $"entities/npcs/{Title.Replace( ' ', '_' )}.prefab";
+	/// <summary>
+	/// Its prefab. The menu shows the file's name until it has built the entry, and with the picture at hand it never does. A plus
+	/// sign isn't sure to come through as a part of a path, so it is written out.
+	/// </summary>
+	public string File => $"entities/npcs/{Title.Replace( ' ', '_' ).Replace( "+", "_Plus" )}.prefab";
 
 	/// <summary>File with its fixed values: archive and name.</summary>
 	public string Config { get; init; }
@@ -58,8 +64,36 @@ sealed record NpcKind( string Name, string Title, string Group, string Archive, 
 	/// <summary>Its origin is in its middle instead of at its feet.</summary>
 	public bool Floats { get; init; }
 
+	/// <summary>Metres over the ground at which the game has it hover, for one whose arms would be in the ground where it is put down.</summary>
+	public float Above { get; init; }
+
+	/// <summary>Further models it is made of, such as what it stands on: each with a state machine of its own or none, and how many metres up. One with its own machine is worn by it.</summary>
+	public (string Model, string Machine, float Height)[] Under { get; init; } = [];
+	/// <summary>Metres from its feet up to its own model, when it stands on others.</summary>
+	public float Raised { get; init; }
+
 	/// <summary>Health, when the game's file has none.</summary>
 	public float Health { get; init; }
+
+	/// <summary>Effects of its fights that aren't called like it: read ahead, like those that are.</summary>
+	public string[] Effects { get; init; } = [];
+
+	/// <summary>What its file calls the health, and how much of it counts here.</summary>
+	public string HealthAt { get; init; } = "maxHealthPoint";
+	public float HealthShare { get; init; } = 1;
+
+	/// <summary>For those that change from island to island: the level from which on a placed one is this kind.</summary>
+	public int Level { get; init; }
+
+	/// <summary>Health in its file. Some have a row for every level: the last one that isn't above the level counts.</summary>
+	public float HealthIn( StageParameters config, float level, float otherwise )
+	{
+		string row = "";
+		for ( int i = 0; level > 0 && config.Has( $"levelParams[{i}].level" ); i++ )
+			if ( config.Number( $"levelParams[{i}].level" ) <= level ) row = $"levelParams[{i}].";
+		var name = config.Values.Keys.FirstOrDefault( k => k.StartsWith( row ) && k.EndsWith( HealthAt, StringComparison.OrdinalIgnoreCase ) ) ?? "";
+		return config.Number( name, otherwise / HealthShare ) * HealthShare;
+	}
 
 	/// <summary>Places in the settings where the body of this kind is described; the first one that is there counts.</summary>
 	public string Body { get; init; } = "collisionParam.blockCollisionParam";
@@ -70,19 +104,20 @@ static class NpcCatalogue
 	public const string Enemies = "Shadow Generations enemies", Bosses = "Shadow Generations bosses", Characters = "Shadow Generations characters";
 
 	static List<NpcKind> all;
-	public static IReadOnlyList<NpcKind> All => all ??= [.. EnemyKinds(), .. BossKinds(), .. CharacterKinds()];
+	public static IReadOnlyList<NpcKind> All => all ??= [.. EnemyKinds(), .. BossKinds(), .. CharacterKinds(), .. FrontiersCatalogue.Kinds()];
 
 	public static NpcKind Find( string name ) => All.FirstOrDefault( k => string.Equals( k.Name, name, StringComparison.OrdinalIgnoreCase ) );
 
-	/// <summary>The kind that a placed object is: of its class, and with the setting that tells it from others of that class.</summary>
-	public static NpcKind Of( string type, StageParameters settings )
+	/// <summary>The kind that a placed object of a game is: of its class, and with the setting or level that tells it from others of that class.</summary>
+	public static NpcKind Of( string game, string type, StageParameters settings )
 	{
 		if ( string.IsNullOrEmpty( type ) ) return null;
 		NpcKind any = null;
 		foreach ( var kind in All )
 		{
-			if ( kind.Class != type ) continue;
+			if ( kind.Class != type || kind.Game != game ) continue;
 			any ??= kind;
+			if ( kind.Like is null && kind.Level > 0 && settings.Number( "level" ) >= kind.Level ) any = kind;
 			if ( kind.Like?.Split( '=' ) is [var name, var value] && settings.Is( name, value ) ) return kind;
 		}
 		return any;

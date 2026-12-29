@@ -28,6 +28,9 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	/// <summary>Speed of everything.</summary>
 	[Property, Range( 0, 4 ), Sync] public float Speed { get; set; } = 1;
 
+	/// <summary>How fast time passes for this one alone, the blends between states too: Chaos Control slows down everybody but him.</summary>
+	[Property, Hide, Sync] public float Pace { get; set; } = 1;
+
 	/// <summary>
 	/// Clip whose mouth is seen instead of that of what plays, over and over, as far as it speaks there: for speaking, where
 	/// the state machine has no layer for it. Empty for none.
@@ -74,6 +77,8 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 	He2Pose fit;
 	LooseParts loose;
 	SpeakingMouth mouth;
+	TurningMouth cheek;
+	Vector3? eye; // the camera, for the side of the face the mouth is on
 	Transform[] pose;
 	SideAnimations side;
 	ModelPhysics ragdoll;
@@ -315,6 +320,11 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 			pose = bones.Select( b => b.Item3 ).ToArray();
 			loose = found.Physics is null ? null : LooseParts.Of( found.Physics, bones.Select( b => b.Name ).ToList() );
 			mouth = new SpeakingMouth( motion, found );
+			// mount://<game>/<archive>/<name>.vmat, and behind that how it is drawn if it isn't solid
+			var materials = model.Materials.Select( m => m?.Name?.Split( ".vmat" )[0].Split( '/' )[^1] ?? "" ).ToArray();
+			cheek = await GameTask.RunInThreadAsync( () => TurningMouth.Of( mount, archive, materials, bones ) );
+			if ( !this.IsValid() || readyFor != model ) return;
+			if ( cheek is not null ) TurningMouth.KeepNose( Renderer );
 			local = new BoneTransform[found.Rig.BoneCount];
 			this.model = new BoneTransform[found.Rig.BoneCount];
 			side = new SideAnimations( Renderer );
@@ -389,6 +399,7 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 		ragdoll = Components.Get<ModelPhysics>( FindMode.EnabledInSelfAndDescendants );
 		if ( ragdoll is { MotionEnabled: false } or { PhysicsWereCreated: false } ) ragdoll = null;
 		every = Every();
+		eye = Scene.Camera.IsValid() ? Scene.Camera.View.Position : null; // not where the camera object stands: a character moves only the view
 		return true;
 	}
 
@@ -412,6 +423,7 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 			Hang( Renderer.SceneModel );
 			return;
 		}
+		seconds *= Pace;
 		player.Update( seconds );
 		unposed += seconds;
 		stale = true;
@@ -449,6 +461,7 @@ public sealed class HedgehogAnimator : Component, Component.ExecuteInEditor
 			if ( !complained ) Log.Warning( $"A Posing handler failed: {e}" );
 			complained = true;
 		}
+		if ( eye is { } from ) cheek?.Apply( pose, Renderer.WorldTransform.PointToLocal( from ) );
 		for ( int i = 0; i < pose.Length; i++ ) target.SetBoneOverride( i, in pose[i] );
 	}
 

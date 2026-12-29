@@ -16,6 +16,9 @@ sealed class NpcMover( Component owner, float radius, float height )
 	/// <summary>Stops in front of an abyss instead of walking into it.</summary>
 	public bool MindsEdges { get; set; } = true;
 
+	/// <summary>Pull on it while it falls, units per second squared.</summary>
+	public float Gravity { get; init; }
+
 	/// <summary>Speed of falling at most, units per second.</summary>
 	public float FallSpeed { get; set; } = 60 * M;
 
@@ -86,7 +89,7 @@ sealed class NpcMover( Component owner, float radius, float height )
 		Velocity = wish.IsNearZeroLength ? 0 : Slide( owner.WorldPosition, wish, dt );
 
 		at = owner.WorldPosition;
-		fall = OnGround ? 0 : MathF.Min( steady ?? FallSpeed, fall + StageRules.Current.Gravity * dt );
+		fall = OnGround ? 0 : MathF.Min( steady ?? FallSpeed, fall + Gravity * dt );
 		var down = Trace( at, at + Vector3.Down * (OnGround ? Step * 2 + 1 : fall * dt + 0.5f) ).Run();
 		bool lands = down.Hit && !down.StartedSolid && down.Normal.z > 0.6f;
 		if ( down.StartedSolid )

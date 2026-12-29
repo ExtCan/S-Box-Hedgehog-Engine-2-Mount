@@ -11,11 +11,12 @@ public sealed partial class PlayableCharacter
 
 	void MakeBall()
 	{
-		// Named after him: chr_shadow rolls up into the model chr_shadowspin, moved by the machine chr_shadow_spin.
-		if ( Host.GetByPath( Host.Asset( Character + "spin.vmdl" ) ) is null ) return;
-		Ball = Make( Body, "Ball", Character + "spin" );
+		// Named after him as a rule: chr_shadow rolls up into the model chr_shadowspin, moved by the machine chr_shadow_spin.
+		var (model, states) = Kit.Ball ?? (Character + "spin", NameOf( Character ) + "_spin");
+		if ( Host.GetByPath( Host.Asset( model + ".vmdl" ) ) is null ) return;
+		Ball = Make( Body, "Ball", model );
 		var machine = Ball.GetComponent<HedgehogAnimator>();
-		machine.Machine = NameOf( Character ) + "_spin";
+		machine.Machine = states;
 		machine.StartWith = "SPIN";
 	}
 
@@ -41,8 +42,8 @@ public sealed partial class PlayableCharacter
 			waiting.Update( 0 );
 			waiting.Events.Clear();
 		}
-		// Every move goes straight to the turning ball; only the second jump rolls up with a swing of its own.
-		if ( on && (!was || State != rolledIn) ) rolling.SetState( State == MoveState.DoubleJump ? "SPINJUMP" : "SPIN", restart: !was );
+		// Nearly every move goes straight to the turning ball; the second jump rolls up with a swing of its own.
+		if ( on && (!was || State != rolledIn) ) rolling.SetState( State switch { MoveState.DoubleJump => "SPINJUMP", MoveState.SpinCharge => "SPIN_CHARGE", MoveState.SpinDash => "SPINBOOST", _ => "SPIN" }, restart: !was );
 		rolledIn = State;
 		if ( on || !was ) return;
 		// The streaks around the ball go with it, its glow and light take a moment longer.

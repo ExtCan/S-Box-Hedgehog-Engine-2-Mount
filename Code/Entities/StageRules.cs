@@ -1,9 +1,10 @@
+using System.Runtime.CompilerServices;
 using HedgehogEngine2.Formats;
 
 namespace HedgehogEngine2;
 
 /// <summary>
-/// The numbers of the game's own player that stage objects need (gravity of a jump, rail speeds, what a hit costs), read
+/// The numbers of a game's own player that stage objects need (gravity of a jump, rail speeds, what a hit costs), read
 /// from its <c>player_common.rfl</c>. Units, not metres.
 /// </summary>
 public sealed class StageRules
@@ -18,7 +19,10 @@ public sealed class StageRules
 	public const float LaunchGravity = 35 * He2Space.Scale;
 
 	public float JumpSpeed { get; private init; }
+	/// <summary>On a rail one gets this fast by itself.</summary>
 	public float GrindSpeed { get; private init; }
+	/// <summary>Nobody is slower on a rail than this.</summary>
+	public float GrindLeast { get; private init; }
 	public float GrindMaxSpeed { get; private init; }
 	public float GrindAcceleration { get; private init; }
 	public float GrindBrake { get; private init; }
@@ -32,28 +36,36 @@ public sealed class StageRules
 	public float KnockBack { get; private init; }
 	public float KnockUp { get; private init; }
 
-	static StageRules current;
+	static readonly ConditionalWeakTable<He2Mount, StageRules> read = new();
+	static readonly StageRules usual = Read( null );
 
-	/// <summary>The rules of the mounted game.</summary>
-	public static StageRules Current => current ??= Read( He2Mount.Find( "shadowgenerations" ) );
+	/// <summary>The rules of a game; those of Shadow Generations when there is none.</summary>
+	public static StageRules Of( He2Mount game ) => game is null ? usual : read.GetValue( game, Read );
 
-	internal static void Clear() => current = null;
+	/// <summary>The rules of the game something in a scene is from.</summary>
+	public static StageRules Of( GameObject at ) => Of( StageInfo.GameOf( at ) );
+
+	internal static void Clear( He2Mount game ) => read.Remove( game );
 
 	static StageRules Read( He2Mount host )
 	{
 		var entry = host?.Library.Get( "character/playercommon" )?.Find( "player_common", "rfl" );
-		var p = new StageParameters( entry is null ? "" : StageParameters.Write( RflFile.Read( entry, SxsgTemplates.Get() ).Root ) );
+		var p = new StageParameters( entry is null ? "" : StageParameters.Write( RflFile.Read( entry, host.Templates ).Root ) );
+		// Sonic Frontiers has rules of its own for rails: everyone gets as fast as one can be, nobody is slower than the least, and
+		// a slope pulls as hard as in the air.
+		bool frontiers = host?.Game == He2Game.Frontiers;
 		// The second numbers only count when the file can't be found.
 		float Metres( string name, float fallback ) => p.Number( "forwardView." + name, fallback ) * He2Space.Scale;
 		return new StageRules
 		{
 			Gravity = Metres( "jump.gravitySize", 30 ),
 			JumpSpeed = Metres( "jump.force", 12 ),
-			GrindSpeed = Metres( "grind.speed", 20 ),
+			GrindSpeed = Metres( frontiers ? "grind.maxSpeed" : "grind.speed", 20 ),
+			GrindLeast = frontiers ? Metres( "grind.limitSpeedMin", 15 ) : 0,
 			GrindMaxSpeed = Metres( "grind.maxSpeed", 60 ),
 			GrindAcceleration = Metres( "grind.acceleForce", 100 ),
-			GrindBrake = Metres( "grind.overSpeedBrake", 10 ),
-			GrindGravity = Metres( "grind.gravityForce", 5 ),
+			GrindBrake = Metres( frontiers ? "grind.deceleForce" : "grind.overSpeedBrake", 10 ),
+			GrindGravity = Metres( frontiers ? "jump.gravitySize" : "grind.gravityForce", 5 ),
 			RingReach = Metres( "common.collectRingRange", 0.8f ),
 			MaxRings = p.Whole( "forwardView.common.capacityRings", 999 ),
 			SafeTime = p.Number( "forwardView.damage.common.invincibleTime", 1.5f ),

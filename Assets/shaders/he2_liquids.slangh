@@ -1,4 +1,4 @@
-// Glass and water of Hedgehog Engine 2 materials: surfaces that bend what's behind them, and water made of currents and waves.
+// Glass, water and lava of Hedgehog Engine 2 materials: surfaces that bend what's behind them, and water made of currents and waves.
 // Included inside the surface struct of hedgehog2.shader.
 
 	/// The picture behind a point, seen as if through a point `offset` metres beside it.
@@ -47,6 +47,13 @@
 			normal = normalize( lerp( i.FrontFace ? i.Normal : -i.Normal, normal, i.Varyings.Color.g ) );
 			bend = Bend( normal, view, Bending.x * i.Varyings.Color.r );
 			emission += pow( saturate( 1.0 - dot( normal, view ) ), max( Ambient.x * Bending.z, 0.001 ) ) * Emissive.rgb * Bending.w;
+			if ( ShapeA.x > 0.5 )
+			{
+				// Shadow painted into the crystal.
+				albedo *= i.Varyings.Color.b;
+				emission *= i.Varyings.Color.b;
+				prm.r *= i.Varyings.Color.b;
+			}
 		}
 		float solid = saturate( rim * ( 1.0 - hides ) + hides );
 		Finish( o, albedo * solid, normal, prm, emission, 1 );
@@ -87,12 +94,124 @@
 		return float2( dot( ray, u ), dot( ray, v ) ) / down * reach;
 	}
 
+	/// Smooth noise between 0 and 1: a random height at every corner of a grid, blended in between.
+	static float Noise( float3 p )
+	{
+		float3 cell = floor( p );
+		float3 at = p - cell;
+		at.xy *= at.xy * ( 3.0 - 2.0 * at.xy );
+		float sum = 0;
+		for ( int c = 0; c < 8; c++ )
+		{
+			float3 corner = float3( c & 1, ( c >> 1 ) & 1, c >> 2 );
+			float3 share = lerp( 1.0 - at, at, corner );
+			sum += frac( sin( dot( cell + corner, float3( 12.9898, 78.233, 58.235 ) ) ) * 43758.55 ) * share.x * share.y * share.z;
+		}
+		return sum;
+	}
+
+	/// How a river's waves stand at a place, for waves one metre high: small ones on larger ones, both carried by the current.
+	float Heave( float2 at, float2 current, float time )
+	{
+		float run = time / ( ShapeB.w + 0.00001 ), change = time * ShapeE.z;
+		float first = frac( run ), second = frac( run + 0.5 ), mix = abs( first * 2.0 - 1.0 );
+		float2 a = current * ShapeE.w * first, b = current * ShapeE.w * second;
+		at *= ShapeE.x;
+		float small = lerp( Noise( float3( at + a, change ) ), Noise( float3( at + b, change ) ), mix ) - 0.5;
+		float large = lerp( Noise( float3( at / 3.0 + a, change * 3.0 ) ), Noise( float3( at / 3.0 + b, change * 3.0 ) ), mix ) - 0.5;
+		return small + large / 3.0;
+	}
+
+	/// Rivers heave the more the stronger their current runs. The vertex blue tells the foam how high up a wave it is.
+	void Swell( inout WorldVertexInput v, inout Varyings values )
+	{
+		float2 current = Flow.SampleLevel( g_MaterialFiltering, v.Uv, 0 ).rg * 2.0 - 1.0;
+		float height = length( current ) * ShapeE.y;
+		values.Color.b = 0;
+		if ( height <= 0 ) return;
+
+		float2 at = Metres( v.Position ).xz;
+		float wave = Heave( at, current, v.Time );
+		values.Color.b = saturate( wave * 0.5 + 0.5 );
+		// How much it rises over the next five metres each way
+		float2 slope = float2( Heave( at + float2( 0, 5 ), current, v.Time ), Heave( at + float2( 5, 0 ), current, v.Time ) ) - wave;
+		v.Normal = normalize( v.Normal - float3( slope * height / 5.0, 0 ) * v.Normal.z );
+		v.Position.z += wave * height * 39.3701;
+	}
+
+	/// Two layers of ripples that run against each other, and close up two more that run across them.
+	float3 Ripples( SurfaceInput<Varyings> i, float2 at, bool near )
+	{
+		float run = i.Time * ShapeB.z * 0.1;
+		float2 across = float2( -run, run );
+		float3 along = Overlay( Unpack( i.Sample( Normal, at + run ).rg ), Unpack( i.Sample( Normal, at + float2( 0.418, 0.355 ) - run ).rg ) );
+		if ( !near ) return along;
+		return Overlay( along, Overlay( Unpack( i.Sample( Normal, at + float2( 0.865, 0.148 ) + across ).rg ), Unpack( i.Sample( Normal, at + float2( 0.651, 0.752 ) - across ).rg ) ) );
+	}
+
+	/// Light dancing on the bed of a river, carried along by its current. Close up it is where two such layers meet.
+	float3 Dance( SurfaceInput<Varyings> i, float2 bed, float2 current, float phase, float time, bool near )
+	{
+		const float2x2 askew = float2x2( 0.707107, 0.707107, -0.707107, 0.707107 );
+		float2 drift = current * ShapeB.x * ShapeC.y * phase;
+		float turn = ( time - phase ) * 0.25, run = i.Time * Specular.z;
+		float3 light = i.Sample( Glow, bed + mul( askew, drift ) + turn + run ).rgb;
+		if ( !near ) return light;
+		return min( light, i.Sample( Glow, bed * ShapeC.z + float2( ShapeC.w, 0 ) + mul( drift, askew ) + turn + float2( run, -run ) ).rgb );
+	}
+
+	/// A clear river: ripples and foam carried over the ground plan by a current, light dancing on the bed, and a colour the
+	/// deeper the bed lies. `far` leaves out everything below the surface, `near` makes the ripples and the light finer.
+	void River( SurfaceInput<Varyings> i, inout SurfaceOutput o, bool far, bool near )
+	{
+		// The map's blue says where there can be foam, and the crests of the waves have it.
+		float3 map = Read( i, Flow, UvSetsC.y, FlowTurn, FlowShift ).rgb;
+		float2 current = map.rg * 2.0 - 1.0;
+		float time = i.Time / max( ShapeB.y, 0.000001 );
+		float first = frac( time ), second = frac( time + 0.5 ), mix = abs( first * 2.0 - 1.0 );
+		float2 a = current * ShapeB.x * first + ( time - first ) * 0.25, b = current * ShapeB.x * second + ( time - second ) * 0.25;
+		float2 at = Metres( i.Position ).xz * ShapeA.x;
+
+		float3 ripples = lerp( Ripples( i, at + a, near ), Ripples( i, at + b, near ), mix );
+		float3 normal = World( i, normalize( lerp( float3( 0, 0, 1 ), ripples, length( current ) / 1.41421 ) ) );
+		float4 foam = lerp( i.Sample( Color, at + a ), i.Sample( Color, at + b ), mix );
+		float cover = foam.a * saturate( map.b / ( 1.0 + exp( ( 0.5 - i.Varyings.Color.b ) * ShapeA.z ) ) - ShapeA.w );
+		Finish( o, foam.rgb * cover, normal, float4( PbrFactor.x * 4.0, PbrFactor.yz, 1 ), 0, 1 );
+
+		// The game's light is pi times as strong as the engine's for the same picture.
+		float3 sun = i.SunColor * 3.14159;
+		float3 murk = Ambient.rgb * Specular.y * sun;
+		if ( !far )
+		{
+			float high = abs( dot( normal, i.SunDirection ) );
+			float depth = max( dot( i.ScenePosition - i.Position, i.CameraDirection ) / 39.3701, 0.0 );
+			float3 through = exp( -Specular.x * depth * ( 1.0 - Ambient.rgb ) );
+
+			float2 bed = Metres( i.ScenePosition ).xz * ShapeA.x * ShapeC.x;
+			float3 dance = lerp( Dance( i, bed, current, first, time, near ), Dance( i, bed, current, second, time, near ), mix );
+			dance *= ShapeD.x * high * sun * exp( -depth * ShapeD.y ) * smoothstep( 0.0, 1.0, pow( saturate( depth / ( ShapeD.w + 0.00001 ) ), max( Emissive.x, 0.001 ) ) );
+
+			float below = saturate( abs( i.Position.z - i.ScenePosition.z ) / 39.3701 - 0.25 );
+			float2 screen = i.ScreenUv + normal.yx * min( depth, 1.0 ) * ShapeA.y * below;
+			float3 behind = FrameBufferCopy.SampleLevel( ScreenEdge, screen * i.FrameBufferUvScale, 0 ).rgb;
+			murk = ( behind + dance ) * through + murk * high * ( 1.0 - through );
+		}
+		o.Emission = murk * ( 1.0 - cover );
+	}
+
 	/// Water. Style 1: painted water with a parallax bed; 2 the same made for the sea; 3 a river that only tints and bends
-	/// what's behind; 4 a fall that bends what's behind where its paint is thin.
+	/// what's behind; 4 a fall that bends what's behind where its paint is thin; 5 a clear river, 6 the same far away and
+	/// 7 close up.
 	void Water( SurfaceInput<Varyings> i, inout SurfaceOutput o )
 	{
 		float4 paint = i.Varyings.Color;
 		float3 up = i.FrontFace ? i.Normal : -i.Normal;
+
+		if ( Bending.y > 4.5 )
+		{
+			River( i, o, Bending.y > 5.5 && Bending.y < 6.5, Bending.y > 6.5 );
+			return;
+		}
 
 		if ( Bending.y > 3.5 )
 		{
@@ -108,6 +227,7 @@
 			float3 behind = Behind( i, -normal * Bending.x * smoothstep( 0.0, 1.0, saturate( paint.b * 2.0 ) ) );
 			Finish( o, color.rgb * foam * mirror, normal, float4( PbrFactor.x * ( 1.0 - foam ) * 4.0, lerp( PbrFactor.y, 0.5, foam ), PbrFactor.z, 1 ), 0, 1 );
 			o.Emission = behind * color.rgb * ( 1.0 - mirror );
+			if ( Switches.w > 0.5 ) o.Opacity = paint.a * Read( i, AlphaMap, UvSetsB.w, AlphaMapTurn, AlphaMapShift ).r;
 			return;
 		}
 
@@ -168,4 +288,32 @@
 		float3 albedo = lerp( body, foam.rgb, cover );
 		float rough = lerp( lerp( 1.0 - PbrFactor.y, 1.0, far ), 0.5, cover );
 		Finish( o, albedo, normal, float4( PbrFactor.x * ( 1.0 - cover ) * 4.0, 1.0 - rough, 0, 1 ), albedo * Emissive.rgb, 1 );
+	}
+
+	/// Lava. Colour, normal and gloss are stacks of pictures, from cold crust to molten, that lie flat on the world; AlphaMap says
+	/// how deep into them a place looks. The current carries them and the glow along, two copies in turn as in Currents. The glow
+	/// comes through where the colour's alpha leaves gaps in the crust.
+	void Lava( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float2 place = i.Varyings.SpotUp.xz, x = i.VaryingsDdx.SpotUp.xz, y = i.VaryingsDdy.SpotUp.xz;
+		float2 current = i.Varyings.Spot.xz * ShapeA.x;
+		float time = i.Time / ShapeA.y;
+		float first = frac( time ), second = frac( time + 0.5 );
+		float mix = abs( first * 2.0 - 1.0 );
+		float middle = 0.5 / ShapeB.x;   // of the first picture
+		float deep = lerp( middle, 1.0 - middle, Read( i, AlphaMap, UvSetsB.w, AlphaMapTurn, AlphaMapShift ).r );
+		float3 a = float3( place * ShapeA.z + current * first, deep ), b = float3( place * ShapeA.z + current * second, deep );
+
+		float4 color = lerp( InStack( Color, a, x * ShapeA.z, y * ShapeA.z ), InStack( Color, b, x * ShapeA.z, y * ShapeA.z ), mix );
+		float3 dx = float3( x * ShapeA.z, 0 ), dy = float3( y * ShapeA.z, 0 );
+		float4 prm = lerp( Stack( Prm ).SampleGrad( g_MaterialFiltering, a, dx, dy ), Stack( Prm ).SampleGrad( g_MaterialFiltering, b, dx, dy ), mix );
+		float3 bump = Unpack( lerp( Stack( Normal ).SampleGrad( g_MaterialFiltering, a, dx, dy ), Stack( Normal ).SampleGrad( g_MaterialFiltering, b, dx, dy ), mix ).rg );
+
+		float2 lit = place * ShapeA.w;
+		float3 glow = lerp( i.SampleGrad( Glow, lit + current * first, x * ShapeA.w, y * ShapeA.w ).rgb, i.SampleGrad( Glow, lit + current * second, x * ShapeA.w, y * ShapeA.w ).rgb, mix );
+		glow *= Read( i, Glow2, UvSetsC.w, Glow2Turn, Glow2Shift ).r * ( 1.0 - color.a * i.Varyings.Color.a ) * Luminance.x;
+
+		// The normal map lies flat as well: its red along the game's x, its green against the z, and it is added to the mesh's own.
+		float3 normal = normalize( ( i.FrontFace ? i.Normal : -i.Normal ) + float3( -bump.y, bump.x, bump.z ) );
+		Finish( o, ToLinear( color.rgb ), normal, prm, glow, 1 );
 	}

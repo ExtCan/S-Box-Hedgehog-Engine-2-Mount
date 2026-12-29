@@ -130,9 +130,67 @@ public sealed class AcbSequence
 	/// <summary>Actions run when this sequence is stopped (e.g. play the "stop" cue of a moving pillar).</summary>
 	public IReadOnlyList<AcbAction> StopActions { get; internal set; }
 
+	/// <summary>Actions run while this sequence plays, each at its <see cref="AcbAction.AtMs"/> (e.g. a dying enemy ends its own humming).</summary>
+	public IReadOnlyList<AcbAction> Actions { get; internal set; }
+
 	public int PlaybackRatio { get; internal set; }
 
 	public override string ToString() => $"sequence #{Index} {Type} tracks [{string.Join( ", ", Tracks )}]";
+}
+
+/// <summary>What a block of music leads to when it has played.</summary>
+public enum AcbBlockEnd
+{
+	/// <summary>The block after it, or the end of the music.</summary>
+	Next = 0,
+	/// <summary>Itself, <see cref="AcbBlock.Repeats"/> more times.</summary>
+	Repeat = 1,
+	/// <summary>The block <see cref="AcbBlock.Target"/>.</summary>
+	Jump = 2,
+}
+
+/// <summary>
+/// A BlockTable row: one stretch of a boss fight's music (intro, loop, second phase, ending). An endless block plays until
+/// the game asks for another one, which then starts at the end of the present <see cref="Divisions">division</see>.
+/// </summary>
+public sealed class AcbBlock
+{
+	public int Index { get; internal set; }
+	public string Name { get; internal set; }
+	public double LengthMs { get; internal set; }
+	public AcbBlockEnd End { get; internal set; }
+
+	/// <summary>-1 = endless.</summary>
+	public int Repeats { get; internal set; }
+
+	/// <summary>Position in the block sequence that a <see cref="AcbBlockEnd.Jump"/> leads to, or -1.</summary>
+	public int Target { get; internal set; } = -1;
+
+	/// <summary>Into how many equal parts the block is divided (bars, usually); 0 = it can only be left at its end.</summary>
+	public int Divisions { get; internal set; }
+
+	public IReadOnlyList<int> Tracks { get; internal set; }
+	public IReadOnlyList<int> LocalAisacs { get; internal set; }
+
+	public bool IsEndless => End == AcbBlockEnd.Repeat && Repeats < 0;
+
+	public override string ToString() => $"block #{Index} {Name} {LengthMs:0.###} ms, then {End}{(End == AcbBlockEnd.Repeat ? $" x{Repeats}" : End == AcbBlockEnd.Jump ? $" {Target}" : "")}";
+}
+
+/// <summary>A BlockSequenceTable row: music made of blocks. Unused in SxSG, all boss music in Sonic Frontiers.</summary>
+public sealed class AcbBlockSequence
+{
+	public int Index { get; internal set; }
+
+	/// <summary>TrackTable rows that play along with every block.</summary>
+	public IReadOnlyList<int> Tracks { get; internal set; }
+
+	public IReadOnlyList<AcbBlock> Blocks { get; internal set; }
+	public AcbParameters Parameters { get; internal set; }
+	public IReadOnlyList<int> LocalAisacs { get; internal set; }
+	public IReadOnlyList<string> GlobalAisacs { get; internal set; }
+
+	public override string ToString() => $"block sequence #{Index}, {Blocks.Count} blocks";
 }
 
 /// <summary>A TrackTable row: a timeline of events (noteOns, waits, loops) and the track's parameters.</summary>
@@ -174,13 +232,15 @@ public sealed class AcbSynth
 }
 
 /// <summary>
-/// A GraphTable row: a piecewise curve from a control value (0..1) to a destination value. Type 1 = volume factor,
-/// 2 = pitch in cents; other types (8 on switch_reverb, probably a bus send) are kept but not interpreted.
+/// A GraphTable row: a piecewise curve from a control value (0..1, or milliseconds for an <see cref="AcbAisac.IsTimed"/> one)
+/// to a destination value. Type 1 = volume factor, 2 = pitch in cents, 42 = release in milliseconds; other types (3 and 4
+/// band-pass limits, 7 to 14 bus sends, 36 priority) are kept but not interpreted.
 /// </summary>
 public sealed class AcbGraph
 {
 	public const int TypeVolume = 1;
 	public const int TypePitch = 2;
+	public const int TypeRelease = 42;
 
 	public int Index { get; internal set; }
 	public int Type { get; internal set; }
@@ -211,14 +271,29 @@ public sealed class AcbGraph
 	{
 		var list = new AcbGraph[t?.RowCount ?? 0];
 		for ( int r = 0; r < list.Length; r++ )
+		{
+			int type = (int)t.GetInt( r, "Type" );
+			var controls = t.GetF32List( r, "Controls" );
 			list[r] = new AcbGraph
 			{
 				Index = r,
-				Type = (int)t.GetInt( r, "Type" ),
-				Controls = t.GetF32List( r, "Controls" ),
-				Destinations = t.GetF32List( r, "Destinations" ),
+				Type = type,
+				Controls = controls,
+				Destinations = Points( t, r, type, controls.Length ),
 				Curves = t.GetU16List( r, "Curve" ),
 			};
+		}
+		return list;
+	}
+
+	/// <summary>Older sheets (Sonic Frontiers) keep a point in 16 bits: levels in 1/10000, the rest (cents, milliseconds) as it is.</summary>
+	static float[] Points( CriUtfTable t, int row, int type, int count )
+	{
+		if ( t.GetData( row, "Destinations" ).Size != count * 2 ) return t.GetF32List( row, "Destinations" );
+		var raw = t.GetU16List( row, "Destinations" );
+		var list = new float[count];
+		bool level = type == TypeVolume || type is 3 or 4 or (>= 7 and <= 14);
+		for ( int i = 0; i < count; i++ ) list[i] = level ? raw[i] / 10000f : (short)raw[i];
 		return list;
 	}
 
@@ -226,7 +301,7 @@ public sealed class AcbGraph
 	{
 		var points = new List<string>();
 		for ( int i = 0; i < Math.Min( Controls.Count, Destinations.Count ); i++ ) points.Add( $"{Controls[i]:0.###}->{Destinations[i]:0.###}" );
-		string kind = Type switch { TypeVolume => "volume", TypePitch => "pitch", _ => "type " + Type };
+		string kind = Type switch { TypeVolume => "volume", TypePitch => "pitch", TypeRelease => "release", _ => "type " + Type };
 		return $"{kind} [{string.Join( ", ", points )}]";
 	}
 }
@@ -253,6 +328,9 @@ public sealed class AcbAisac
 
 	/// <summary>GraphTypeIndexes, one per graph: for bus-send graphs (type 8) probably the bus slot (unverified); 0 everywhere in SxSG.</summary>
 	public IReadOnlyList<int> GraphTypeIndexes { get; internal set; }
+
+	/// <summary>The control is the time in milliseconds since the sound began, not something the game sets: a fade or a glide.</summary>
+	public bool IsTimed => Type == 1;
 
 	/// <summary>The control value when the game never sets it: the default if flagged, else 0.</summary>
 	public float StartControl => HasDefaultControl ? DefaultControl : 0;
@@ -287,6 +365,13 @@ public sealed class AcbAisac
 		return v;
 	}
 
+	/// <summary>The release its curve asks for at <paramref name="control"/>, in milliseconds, or null without one.</summary>
+	public int? ReleaseAt( float control )
+	{
+		foreach ( var g in Graphs ) if ( g.Type == AcbGraph.TypeRelease ) return (int)g.Evaluate( control );
+		return null;
+	}
+
 	/// <summary>Sum of the pitch graphs (cents) at <paramref name="control"/>.</summary>
 	public float PitchAt( float control )
 	{
@@ -296,16 +381,27 @@ public sealed class AcbAisac
 	}
 
 	public override string ToString() =>
-		$"aisac #{Index}{(Name != null ? " " + Name : "")} control {ControlId}{(ControlName != null ? " '" + ControlName + "'" : "")}: {string.Join( "; ", Graphs )}";
+		$"aisac #{Index}{(Name != null ? " " + Name : "")} {(IsTimed ? "over time" : $"control {ControlId}{(ControlName != null ? " '" + ControlName + "'" : "")}")}: {string.Join( "; ", Graphs )}";
 }
 
 /// <summary>
-/// A StopAction row: when the owning sequence stops, run <see cref="ActionType"/> (7100 = start) on a target, e.g.
-/// <c>obj_z03_movingpillar_move</c> plays <c>obj_z03_movingpillar_stop</c>.
+/// What a sequence does to another cue. A StopAction row runs when the owning sequence stops, e.g.
+/// <c>obj_z03_movingpillar_move</c> plays <c>obj_z03_movingpillar_stop</c>. Older sheets (Sonic Frontiers) have tracks of
+/// actions instead, which run while the sequence plays, e.g. <c>sys_menu_decide</c> cuts off <c>sys_menu_cursor</c>.
 /// </summary>
 public sealed class AcbAction
 {
+	public const int Start = 7100, Stop = 7101, Fade = 7110;
+
+	/// <summary>7100 start, 7101 stop, 7110 fade to <see cref="Level"/>; 7102 (on two ambience cues of Sonic Frontiers) is unknown.</summary>
 	public int ActionType { get; internal set; }
+
+	/// <summary>When it runs, in milliseconds after the sequence began (tracks of actions only).</summary>
+	public int AtMs { get; internal set; }
+
+	/// <summary>7110: how long the fade takes and the volume factor it ends at.</summary>
+	public int FadeMs { get; internal set; }
+	public float Level { get; internal set; } = 1;
 
 	/// <summary>1 = cue.</summary>
 	public int TargetType { get; internal set; }
@@ -319,9 +415,9 @@ public sealed class AcbAction
 	public int TargetScope { get; internal set; }
 	public int TargetTrackNo { get; internal set; }
 
-	public bool IsStartCue => ActionType == 7100 && TargetType == 1;
+	public bool IsStartCue => ActionType == Start && TargetType == 1;
 
-	public override string ToString() => $"action {ActionType} on {TargetType}:{TargetName} (id {TargetId}{(string.IsNullOrEmpty( TargetAcbName ) ? "" : " in " + TargetAcbName)})";
+	public override string ToString() => $"action {ActionType}{(AtMs > 0 ? $" at {AtMs} ms" : "")}{(ActionType == Fade ? $" to {Level:0.##} over {FadeMs} ms" : "")} on {TargetType}:{TargetName} (id {TargetId}{(string.IsNullOrEmpty( TargetAcbName ) ? "" : " in " + TargetAcbName)})";
 }
 
 /// <summary>An AcfReferenceTable row: an ACF object the sheet uses. Type 3 category (Id), 4 global AISAC, 5 AISAC control, 9 DSP bus.</summary>

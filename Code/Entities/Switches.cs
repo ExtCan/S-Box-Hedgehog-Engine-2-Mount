@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace HedgehogEngine2;
 
@@ -7,9 +8,9 @@ namespace HedgehogEngine2;
 public sealed class SwitchGimmick : StageGimmick, IHomingTarget, Component.IDamageable
 {
 	bool spent, off;
-	float fireAt = float.PositiveInfinity;
+	float fireAt = float.PositiveInfinity, backAt = float.PositiveInfinity;
 
-	internal override bool Busy => !float.IsPositiveInfinity( fireAt );
+	internal override bool Busy => !float.IsPositiveInfinity( fireAt ) || !float.IsPositiveInfinity( backAt );
 
 	protected override void Begin() => off = P.Flag( "eventDriven" );
 
@@ -20,7 +21,8 @@ public sealed class SwitchGimmick : StageGimmick, IHomingTarget, Component.IDama
 		_ => who.GameObject.GetComponent<PlayerController>().IsValid() || who is not StageActor || Kind is not "SwitchVolume",
 	};
 
-	string Kind => Source?.Class ?? "SwitchVolume";
+	/// <summary>The flagged ones also note in the save file that they were passed.</summary>
+	string Kind => Source?.Class is { } kind && kind != "FlaggedSwitchVolume" ? kind : "SwitchVolume";
 
 	/// <summary>Made for Chaos Spears. Whoever has none sets it off by touching it.</summary>
 	bool ForSpears => Kind.EndsWith( "SpearSwitch" );
@@ -40,6 +42,12 @@ public sealed class SwitchGimmick : StageGimmick, IHomingTarget, Component.IDama
 		if ( spent || off || !Accepts( who ) ) return;
 		switch ( P.Text( "condition" ) )
 		{
+			// It holds for that long, then goes back: lasers are off for five seconds, a spring is there for nine. Only Sonic
+			// Frontiers has such times; the timed ones of Shadow Generations that work more than once have none.
+			case "COND_TIMER" when P.Number( "lifetime" ) > 0:
+				spent = true;
+				backAt = Time.Now + P.Number( "lifetime" );
+				break;
 			case "COND_TIMER" or "COND_TIMER_ONCE":
 				spent = true;
 				fireAt = Time.Now + P.Number( "lifetime" );
@@ -59,7 +67,7 @@ public sealed class SwitchGimmick : StageGimmick, IHomingTarget, Component.IDama
 		{
 			StageSounds.Play( GameObject, ForSpears ? "obj_spearswitch_on" : "obj_switchusual_on" );
 			if ( ForSpears ) Effect( "ef_ob_spearswitch01_start01", y: 0.9f );
-			foreach ( var part in GameObject.Children ) part.Enabled = part.Name == "On" || part.Name != "Off" && part.Enabled;
+			Look( pressed: true );
 		}
 		Fire();
 		for ( int i = 0; i < 5; i++ )
@@ -72,10 +80,22 @@ public sealed class SwitchGimmick : StageGimmick, IHomingTarget, Component.IDama
 
 	protected override void Left( IStageActor who )
 	{
-		if ( !P.Is( "condition", "COND_ON_STAY" ) || off || !Accepts( who ) || Inside.Any( Accepts ) ) return;
+		if ( P.Is( "condition", "COND_ON_STAY" ) && !off && Accepts( who ) && !Inside.Any( Accepts ) ) Release();
+	}
+
+	void Release()
+	{
 		if ( Kind != "SwitchVolume" ) StageSounds.Play( GameObject, "obj_switchusual_off" );
-		foreach ( var part in GameObject.Children ) part.Enabled = part.Name == "Off" || part.Name != "On" && part.Enabled;
+		Look( pressed: false );
 		Fire( opposite: true );
+	}
+
+	void Look( bool pressed )
+	{
+		foreach ( var part in GameObject.Children )
+			if ( part.Name == "On" ) part.Enabled = pressed;
+			else if ( part.Name == "Off" ) part.Enabled = !pressed;
+			else if ( part.Name == "Button" ) StageSounds.Animate( part, "on", back: !pressed );
 	}
 
 	public override void Signal( StageSignal signal )
@@ -88,6 +108,11 @@ public sealed class SwitchGimmick : StageGimmick, IHomingTarget, Component.IDama
 
 	protected override void OnFixedUpdate()
 	{
+		if ( Time.Now >= backAt )
+		{
+			(backAt, spent) = (float.PositiveInfinity, false);
+			Release();
+		}
 		if ( Time.Now < fireAt ) return;
 		fireAt = float.PositiveInfinity;
 		if ( P.Is( "condition", "COND_TIMER" ) ) spent = false;
@@ -198,11 +223,32 @@ public sealed class DoorGimmick : StageGimmick
 [Title( "Checkpoint" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "flag" )]
 public sealed class CheckpointGimmick : StageGimmick
 {
+	[Property, JsonIgnore, ClientEditable, Title( "Width (m)" ), Range( 2, 40 ), Step( 0.5f )]
+	public float Width
+	{
+		get => P.Number( "Width" ) * 2; // the game counts from the middle to each post
+		set
+		{
+			Change( "Width", value / 2 );
+			Change( "passPlane.width", value );
+			foreach ( var part in GameObject.Children )
+				if ( part.Name is "Left" or "Right" ) part.LocalPosition = part.LocalPosition.WithY( (part.Name == "Left" ? -1 : 1) * value / 2 * M );
+				else if ( part.Name == "Laser" ) part.LocalScale = part.LocalScale.WithY( value );
+			foreach ( var gate in GetComponents<BoxCollider>( true ).Where( c => c.IsTrigger ) ) gate.Scale = gate.Scale.WithY( value * M );
+		}
+	}
+
 	bool passed;
+	readonly HashSet<IStageActor> through = new();
 
 	protected override void Touched( IStageActor who )
 	{
-		who.Checkpoint( WorldTransform );
+		// Whoever runs back through one that is behind them keeps the later one.
+		if ( !through.Add( who ) ) return;
+		// Those that are met head on look at whoever comes, those of a stage seen from the side along the way. He starts again
+		// looking onward.
+		bool side = P.Text( "StageType" ).StartsWith( "SIDEVIEW" );
+		who.Checkpoint( side ? WorldTransform : WorldTransform.WithRotation( WorldRotation * Rotation.FromYaw( 180 ) ) );
 		if ( passed ) return;
 		passed = true;
 		StageSounds.Play( GameObject, "obj_pointmarker" );
@@ -245,6 +291,14 @@ public sealed class GoalGimmick : StageGimmick
 		hum?.Stop();
 		Show( false );
 		Fire();
+		// The gates at the end of Cyber Space swallow whoever comes. Around most of them is a space that counts as the goal too,
+		// and together they are one.
+		if ( Source?.Class == "PortalGate" )
+		{
+			Sound( "obj_portalgate_out01" );
+			Effect( "ef_ob_portalgate_absorption01" );
+		}
+		if ( Mount?.Game == He2Game.Frontiers && Scene.GetAllComponents<GoalGimmick>().Any( g => g != this && g.done && g.WorldPosition.Distance( WorldPosition ) < 10 * M ) ) return;
 		Reached?.Invoke( who.GameObject );
 	}
 }

@@ -160,6 +160,9 @@ public sealed class ShaderInfo
 	/// <summary>Every non-engine constant above in first-seen order (pixel variants first, then vertex variants).</summary>
 	public IReadOnlyList<ShaderConstant> Constants { get; internal set; }
 
+	/// <summary>Parts of the vertex colour some pixel shader variant reads (bit 0 = red ... bit 3 = alpha).</summary>
+	public int VertexColorParts { get; internal set; }
+
 	/// <summary>True if components were scanned from the token streams.</summary>
 	public bool ComponentsScanned { get; internal set; }
 
@@ -329,6 +332,9 @@ public sealed class ShaderInfo
 		Dictionary<string, ShaderConstant> byKey )
 	{
 		var dxbc = variant.ReadDxbc();
+		if ( isPixel && dxbc.ReadSignature( "ISGN" ) is { } inputs )
+			foreach ( var input in inputs )
+				if ( input.SemanticName == "COLOR" && input.SemanticIndex == 0 ) info.VertexColorParts |= input.ReadWriteMask;
 		var rdef = dxbc.ReadReflection();
 		if ( rdef == null ) return;
 		DxbcConstantReads reads = null;
@@ -456,12 +462,16 @@ public sealed class ShaderCatalog
 		return ShaderInfo.Build( name, list, pixel, vertex, vertexName, fromList, scanComponents );
 	}
 
-	/// <summary>A shader file by name, preferring NeedleShader* archives.</summary>
+	/// <summary>
+	/// A shader file by name, preferring NeedleShader* archives. Sonic Frontiers has two: the second holds everything of the
+	/// first, some of it newer.
+	/// </summary>
 	public PacEntry Find( string fileName )
 	{
 		var all = library.FindAll( fileName );
+		PacEntry best = null;
 		foreach ( var e in all )
-			if ( e.Archive.Key.StartsWith( "NeedleShader", StringComparison.OrdinalIgnoreCase ) ) return e;
-		return all.Count > 0 ? all[0] : null;
+			if ( e.Archive.Key.StartsWith( "NeedleShader", StringComparison.OrdinalIgnoreCase ) && (best == null || string.CompareOrdinal( e.Archive.Key, best.Archive.Key ) > 0) ) best = e;
+		return best ?? (all.Count > 0 ? all[0] : null);
 	}
 }

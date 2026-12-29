@@ -13,6 +13,9 @@ public sealed class StagePicture : BasePostProcess<StagePicture>
 {
 	[Property] public StageEnvironment Environment { get; set; }
 
+	/// <summary>Has the picture of the sky and the sun's disc where they are calculated; else null.</summary>
+	[Property] public StageDay Day { get; set; }
+
 	/// <summary>The engine's tone mapping, beside this component. It keeps the player's own tone mapping and exposure out.</summary>
 	[Property] public Tonemapping Curve { get; set; }
 
@@ -45,11 +48,12 @@ public sealed class StagePicture : BasePostProcess<StagePicture>
 	public override void Render()
 	{
 		if ( !Environment.IsValid() || Environment.Look is not { } look || Camera is null && TargetCamera is null ) return;
-		bool scatter = look.Mie > 0 || look.Rayleigh != Vector3.Zero, sky = look.ShowSky && Sky is not null;
-		if ( scatter || sky || look.DistanceFog.z > 0 || look.HeightFogAmount > 0 )
+		var dome = Day.IsValid() ? Day.Sky : Sky;
+		bool scatter = look.Mie > 0 || look.Rayleigh != Vector3.Zero, sky = look.ShowSky && dome is not null, haze = look.HazeLoss != Vector3.Zero;
+		if ( scatter || sky || haze || look.DistanceFog.z > 0 || look.HeightFogAmount > 0 )
 		{
-			Attributes.Set( "StageSky", Sky ?? Haze );
-			Attributes.Set( "StageHaze", Haze ?? Sky );
+			Attributes.Set( "StageSky", dome ?? Haze );
+			Attributes.Set( "StageHaze", Haze ?? dome );
 			Attributes.Set( "StageShowSky", sky );
 			Attributes.Set( "StageScatter", scatter );
 			Attributes.Set( "StageSunDirection", Environment.CurrentSun?.Direction ?? Vector3.Down );
@@ -63,6 +67,16 @@ public sealed class StagePicture : BasePostProcess<StagePicture>
 			Attributes.Set( "StageDistanceFog", look.DistanceFog );
 			Attributes.Set( "StageHeightFog", look.HeightFog );
 			Attributes.Set( "StageHeightFogAmount", look.HeightFogAmount );
+			Attributes.Set( "StageHazeLoss", look.HazeLoss );
+			Attributes.Set( "StageHazeFromGas", look.HazeFromGas );
+			Attributes.Set( "StageHazeFromDrops", look.HazeFromDrops );
+			Attributes.Set( "StageHazeGlow", look.HazeGlow );
+			Attributes.Set( "StageHazeShape", haze ? look.HazeShape : default );
+			Attributes.Set( "StageHazeAmount", look.HazeAmount );
+			Attributes.Set( "StageSkyAmount", look.SkyAmount );
+			bool disc = Day.IsValid() && Day.SunSize > 0;
+			Attributes.Set( "StageDiscPlace", disc ? new Vector4( Day.ToSun, MathF.Cos( Day.SunSize ) ) : new Vector4( 0, 0, 0, 2 ) );
+			Attributes.Set( "StageDiscColor", disc ? Day.SunDisc : default );
 			Blit( BlitMode.WithBackbuffer( Material.FromShader( "shaders/hedgehog2_stage_air.shader" ), Stage.AfterSkybox ), "Stage air" );
 		}
 

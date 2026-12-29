@@ -1,8 +1,8 @@
 namespace HedgehogEngine2;
 
 /// <summary>
-/// A character standing about. Whoever uses it plays as him from then on; using it again, or removing it, gives them their
-/// old body back. It stays where it is, so several players can be him at once.
+/// A character standing about. Whoever uses him is him from then on, right where he stood: nobody stays behind. Using another
+/// one of him gives them their old body back, and so does the key for it.
 /// </summary>
 [Title( "Character Stand" ), Group( "Hedgehog Engine 2" ), Icon( "accessibility_new" )]
 public sealed class CharacterStand : Component, Component.IPressable
@@ -24,9 +24,18 @@ public sealed class CharacterStand : Component, Component.IPressable
 	{
 		if ( e.Source?.GetComponent<PlayerController>() is not { } player ) return false;
 		if ( Now( e ) is { } him && him.Character == Character ) him.Leave();
-		else PlayableCharacter.Become( player, Character, Game, GameObject, Moves );
+		else
+		{
+			if ( PlayableCharacter.Become( player, Character, Game, Moves, WorldPosition ) is null ) return false;
+			if ( IsProxy ) Go();
+			else GameObject.Destroy();
+		}
 		return true;
 	}
+
+	/// <summary>Somebody else put him there: only the host may take him away then.</summary>
+	[Rpc.Host]
+	void Go() => GameObject.Destroy();
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) => Now( e )?.Character == Character
 		? new IPressable.Tooltip( "Change Back", "undo", null )

@@ -20,32 +20,56 @@ static class StageSpawn
 		if ( info is null ) return;
 		var objects = root.GetComponentsInChildren<StageObject>( true ).ToList();
 		var start = info.HasStart ? info.Start : new Transform( objects.FirstOrDefault()?.WorldPosition ?? Vector3.Zero );
-		var (at, yaw, how) = Choose( new SpawnGround( root, info.DeathHeight ), objects, start, info.StartType );
+		var (at, yaw, how) = Choose( new SpawnGround( root, info ), objects, start, info.StartType ) ?? Ledge( root, start );
 		var go = new GameObject( root, true, "Spawn" ) { WorldPosition = at + Vector3.Up * 4, WorldRotation = Rotation.FromYaw( yaw ) };
 		go.AddComponent<SpawnPoint>();
-		Log.Info( $"{info.Code}: spawn point {how}, {at.Distance( start.Position ) / M:0} m from the game's start" );
+		StageSteps.Begin( info.Code, $"the spawn point is {how}, {at.Distance( start.Position ) / M:0} m from the game's start" );
 	}
 
-	static (Vector3 At, float Yaw, string How) Choose( SpawnGround ground, List<StageObject> objects, Transform start, string startType )
+	/// <summary>
+	/// A run of nothing but rails, which begins with a fall onto the first of them: an unseen ledge a few steps behind the
+	/// start, as the game itself has under others, holds whoever isn't one of its characters yet.
+	/// </summary>
+	static (Vector3 At, float Yaw, string How) Ledge( GameObject root, Transform start )
+	{
+		var ledge = new GameObject( root, true, "Ledge" ) { WorldPosition = start.Position - start.Rotation.Forward.WithZ( 0 ).Normal * 6 * M + Vector3.Down * 2 * M };
+		ledge.WorldRotation = Rotation.FromYaw( start.Rotation.Yaw() );
+		ledge.Tags.Add( "world" );
+		var box = ledge.AddComponent<BoxCollider>();
+		(box.Scale, box.Center, box.Static) = (new Vector3( 8, 6, 0.5f ) * M, Vector3.Down * 0.25f * M, true);
+		return (ledge.WorldPosition, start.Rotation.Yaw(), "on a ledge of ours, because there is no ground at all");
+	}
+
+	static (Vector3 At, float Yaw, string How)? Choose( SpawnGround ground, List<StageObject> objects, Transform start, string startType )
 	{
 		// Level ground first; a slope one can still stand on if there is none.
 		foreach ( float level in new[] { 0.85f, 0.7f } )
 			if ( Search( ground, objects, start, startType, level ) is { } found ) return found;
-		return (start.Position, start.Rotation.Yaw(), "at the start, where no ground was found");
+		return null;
 	}
 
 	static (Vector3 At, float Yaw, string How)? Search( SpawnGround ground, List<StageObject> objects, Transform start, string startType, float level )
 	{
 		float facing = start.Rotation.Yaw();
+		// Some runs of Cyber Space begin in a gate: he has already come out of it, or its splinters would be all around him.
+		if ( objects.Any( o => o.Class == "PortalGate" && o.WorldPosition.Distance( start.Position ) < 3 * M ) )
+			foreach ( float ahead in new[] { 8f, 6, 4 } )
+				if ( ground.Under( start.Position + start.Rotation.Forward * ahead * M, 1 * M, 6 * M, level ) is { } outside ) return (outside, facing, "before the gate of the start");
 		// A run that starts with a fall lands far below.
 		if ( ground.Under( start.Position, 1 * M, (startType == "FALL" ? 120 : 6) * M, level ) is { } under ) return (under, facing, "under the start");
 
 		foreach ( var near in objects.Where( o => Landmarks.Contains( o.Class ) ).OrderBy( o => o.WorldPosition.DistanceSquared( start.Position ) ).Take( 800 ) )
 		{
-			if ( ground.Under( near.WorldPosition, 1 * M, 5 * M, level ) is not { } spot ) continue;
+			// Whoever arrived right on one of these would be shot away: a few steps before it, where one comes from.
+			var place = near.WorldPosition;
+			if ( near.Class == "DashPanel" ) place -= near.WorldRotation.Forward.WithZ( 0 ).Normal * 5 * M;
+			else if ( near.Class == "Spring" ) place += (start.Position - place).WithZ( 0 ).Normal * 4 * M;
+			if ( ground.Under( place, 1 * M, 5 * M, level ) is not { } spot ) continue;
 			// Checkpoints and dash panels point along the run; otherwise the run leads away from the start.
 			var way = (spot - start.Position).WithZ( 0 );
-			float yaw = near.Class is "PointMarker" or "DashPanel" ? near.WorldRotation.Yaw() : way.Length > 3 * M ? Rotation.LookAt( way.Normal ).Yaw() : facing;
+			// Checkpoints that are met head on look back at whoever comes.
+			float back = near.Class == "PointMarker" && !near.Values.Text( "StageType" ).StartsWith( "SIDEVIEW" ) ? 180 : 0;
+			float yaw = near.Class is "PointMarker" or "DashPanel" ? near.WorldRotation.Yaw() + back : way.Length > 3 * M ? Rotation.LookAt( way.Normal ).Yaw() : facing;
 			return (spot, yaw, $"at a {near.Class}");
 		}
 
@@ -128,11 +152,13 @@ sealed class SpawnGround
 	}
 
 	readonly List<Patch> floors = new(), deadly = new();
-	readonly float deathHeight;
+	readonly IslandGround island;
+	readonly StageInfo stage;
 
-	public SpawnGround( GameObject root, float deathHeight )
+	public SpawnGround( GameObject root, StageInfo stage )
 	{
-		this.deathHeight = deathHeight;
+		this.stage = stage;
+		island = root.GetComponentsInChildren<IslandGround>( true ).FirstOrDefault();
 		foreach ( var collider in root.GetComponentsInChildren<ModelCollider>( true ) )
 		{
 			var go = collider.GameObject;
@@ -147,11 +173,13 @@ sealed class SpawnGround
 			var box = BBox.FromPoints( collider.Model.PhysicsBounds.Corners.Select( c => place.PointToWorld( c ) ) );
 			into.Add( new Patch( collider.Model, place, box ) );
 		}
-		// Floors that are plain boxes.
+		// Floors that are plain boxes. Eleven runs of Cyber Space begin on one that can't be seen.
+		bool blocks = He2Mount.Find( stage.Game )?.Game == He2Game.Frontiers;
 		foreach ( var collider in root.GetComponentsInChildren<BoxCollider>( true ) )
 		{
 			var go = collider.GameObject;
-			if ( collider.IsTrigger || go.Components.Get<StageObject>( FindMode.EverythingInSelfAndAncestors )?.Class?.Contains( "Floor" ) != true ) continue;
+			if ( collider.IsTrigger || go.Components.Get<StageObject>( FindMode.EverythingInSelfAndAncestors ) is not { Class: not null } thing ) continue;
+			if ( !thing.Class.Contains( "Floor" ) && !(blocks && thing.Class == "BlockObject" && thing.Values.Flag( "initial" )) ) continue;
 			var place = go.WorldTransform;
 			var top = Top( BBox.FromPositionAndSize( collider.Center, collider.Scale ) ).Select( v => place.PointToWorld( v ) ).ToArray();
 			floors.Add( new Patch( null, place, BBox.FromPoints( top ), top ) );
@@ -180,6 +208,13 @@ sealed class SpawnGround
 		return best;
 	}
 
+	/// <summary>The highest floor under a point, an island's ground included.</summary>
+	(float Z, float Level)? Floor( float x, float y, float top, float bottom )
+	{
+		var best = Highest( floors, x, y, top, bottom );
+		return island?.At( x, y ) is { } ground && ground.Z <= top && ground.Z >= (best?.Z ?? bottom) ? ground : best;
+	}
+
 	/// <summary>
 	/// A place to stand under a point, or null: ground at least as level as asked that is more than a beam, with room for a
 	/// body, above the stage's death height and not inside something deadly. On a slope the place is raised to where the
@@ -188,16 +223,16 @@ sealed class SpawnGround
 	public Vector3? Under( Vector3 point, float above, float below, float level )
 	{
 		const float Half = 18, Body = 80;
-		if ( Highest( floors, point.x, point.y, point.z + above, point.z - below ) is not { } hit || hit.Level < level ) return null;
+		if ( Floor( point.x, point.y, point.z + above, point.z - below ) is not { } hit || hit.Level < level ) return null;
 		float rests = hit.Z;
 		foreach ( var (x, y) in new[] { (Half, Half), (-Half, Half), (Half, -Half), (-Half, -Half) } )
 		{
-			if ( Highest( floors, point.x + x, point.y + y, hit.Z + 40, hit.Z - 40 ) is not { } corner || corner.Level < level ) return null;
+			if ( Floor( point.x + x, point.y + y, hit.Z + 40, hit.Z - 40 ) is not { } corner || corner.Level < level ) return null;
 			rests = MathF.Max( rests, corner.Z );
 		}
 		var spot = point.WithZ( rests );
-		if ( spot.z < deathHeight + M ) return null;
-		if ( Highest( floors, spot.x, spot.y, spot.z + Body, spot.z + 2 ) is not null ) return null;
+		if ( stage.IsLost( spot + Vector3.Down * M ) ) return null;
+		if ( Floor( spot.x, spot.y, spot.z + Body, spot.z + 2 ) is not null ) return null;
 		if ( Highest( deadly, spot.x, spot.y, MathF.Max( point.z + above, spot.z + 3 * M ), spot.z - 16 ) is not null ) return null;
 		return spot;
 	}

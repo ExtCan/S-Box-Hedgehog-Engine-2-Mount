@@ -22,6 +22,13 @@ static class EnemyHits
 	{
 		if ( who.GetComponentInParent<IStageActor>() is { } actor ) return actor.Damage( by.GameObject );
 		if ( who.GetComponentInParent<Component.IDamageable>() is not { } victim ) return false;
+		// Sonic is safe for a moment after each hit, and what fights him in Sonic Frontiers counts on it: a beam or a row of
+		// balls would take anyone else's whole health at once.
+		if ( by.Info?.Game == FrontiersCatalogue.Game )
+		{
+			if ( by.Struck.TryGetValue( who, out var since ) && since < StageRules.Of( NpcFiles.MountOf( by.Info ) ).SafeTime ) return false;
+			by.Struck[who] = 0;
+		}
 		var at = who.GetBounds().Center;
 		var away = (at - from).WithZ( 0 ).Normal;
 		victim.OnDamage( new DamageInfo( attack.Damage * damagePerPoint, by.GameObject, by.GameObject ) { Origin = from, Position = at } );

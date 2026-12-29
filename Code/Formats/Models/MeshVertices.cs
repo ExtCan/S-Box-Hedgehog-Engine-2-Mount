@@ -14,7 +14,8 @@ using System.Numerics;
 /// 133,607 tangents, 145,372 binormals) and a few hundred longer ones (up to 1.19), so normalise with a fallback.
 /// The game's shaders rebuild the binormal as normalize(cross(N, T) * sign) with sign = sign(dot(B, cross(N, T))):
 /// see <see cref="BinormalSigns"/>.</item>
-/// <item>UVs are D3D style (origin top-left, V down) and may tile or exceed [0, 1].</item>
+/// <item>UVs are D3D style (origin top-left, V down) and may tile or exceed [0, 1]. A cliff of Sonic Frontiers stores
+/// "not a number" on ten vertices; graphics cards look up texel 0 for that, so it reads as 0 here.</item>
 /// <item>Colours are RGBA. UBYTE4N colours are stored A, B, G, R (a big-endian word with red in the low byte) and are
 /// swizzled here; a FLOAT4 colour (<see cref="ColorFormat"/>) is vertex-animation-texture data, kept as stored.</item>
 /// <item>Skinning: each BLENDINDICES/BLENDWEIGHT pair adds its components as influences (4 per pair; one SxSG mesh has a
@@ -194,7 +195,7 @@ public sealed class MeshVertices
 		for ( int i = 0; i < result.Length; i++ )
 		{
 			var v = VertexCodec.Decode( e.Format, data.Slice( i * stride + e.Offset, size ) );
-			result[i] = new Vector2( v.X, v.Y );
+			result[i] = new Vector2( float.IsNaN( v.X ) ? 0 : v.X, float.IsNaN( v.Y ) ? 0 : v.Y );
 		}
 		return result;
 	}

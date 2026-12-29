@@ -34,7 +34,11 @@ public sealed class CameraSettings
 		for ( int i = 0; sets.Text( $"data[{i}].name" ) is { Length: > 0 } name; i++ ) actions[name] = new ActionShots( sets, $"data[{i}]." );
 	}
 
-	public FollowSettings Follow( CameraMode mode, CameraFields placed = null ) => new( mode == CameraMode.WhiteSpace ? whiteSpace : standard, placed );
+	public FollowSettings Follow( CameraMode mode, CameraFields placed = null ) =>
+		new( mode == CameraMode.WhiteSpace ? whiteSpace : standard, placed, mode is CameraMode.CyberSpace or CameraMode.SideView && standard.Number( CyberView ) > 0 ? CyberView : "common.fovy" );
+
+	/// <summary>The angle of view in the stages of Sonic Frontiers, where it differs from the one on its islands.</summary>
+	public const string CyberView = "cyberspace.fovy";
 
 	public ZoomSettings Zoom( CameraMode mode, CameraState state )
 	{
@@ -55,11 +59,24 @@ public sealed class FollowSettings
 		"lockon.distance", "lockon.elevationOffset", "lockon.targetUpOffset",
 	];
 
+	/// <summary>Those of them that a placed one has no word on in Sonic Frontiers. It has no angle of view either, which tells it apart.</summary>
+	static readonly HashSet<string> newerNames =
+	[
+		"common.isAzimuthLimited", "common.azimuthMax", "common.azimuthFront", "common.minElevation", "common.maxElevation", "common.targetUpOffset",
+		"common.disableRotationControl", "common.fovy",
+	];
+
 	readonly CameraFields file, placed;
+	readonly string view;
+	readonly bool older;
 
-	public FollowSettings( CameraFields file, CameraFields placed = null ) => (this.file, this.placed) = (file, placed);
+	public FollowSettings( CameraFields file, CameraFields placed = null, string view = "common.fovy" ) =>
+		(this.file, this.placed, this.view, older) = (file, placed, view, placed is not null && placed.Number( "common.fovy" ) == 0);
 
-	CameraFields Source( string name ) => placed is not null && placedNames.Contains( name ) ? placed : file;
+	CameraFields Source( string name ) => placed is not null && placedNames.Contains( name ) && !(older && newerNames.Contains( name )) ? placed : file;
+
+	/// <summary>The angle of view.</summary>
+	public float View => placed is not null && !older ? placed.Angle( "common.fovy" ) : file.Angle( view );
 
 	public float this[string name] => Source( name ).Number( name );
 	public float Angle( string name ) => Source( name ).Angle( name );

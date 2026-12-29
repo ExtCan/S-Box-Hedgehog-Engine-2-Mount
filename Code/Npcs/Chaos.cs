@@ -39,7 +39,6 @@ public abstract class ChaosCreature : HedgehogEnemy
 		// It can only bend its ray so far from where its body looks.
 		if ( Vector3.GetAngle( WorldRotation.Forward, way ) > W( "beamParam.maxDegree", 180 ) ) way = WorldRotation.Forward;
 		Fire( "beam", from, way, Target );
-		Burst( $"ef_en_{Info.Short}_beam_shot01", from, Rotation.LookAt( way ) );
 		Say( "enm_chaos_shot" );
 		yield return Stay( 2, 0, () => Motion.Finished );
 		Show( "idle_search_loop" );
@@ -48,7 +47,7 @@ public abstract class ChaosCreature : HedgehogEnemy
 
 	private protected override ShotKind Shot( string name ) => new()
 	{
-		Speed = W( "beamParam.speed", 20 ), Life = W( "beamParam.lifeTime", 10 ), Trail = $"ef_en_{Info.Short}_beam01", HitEffect = $"ef_en_{Info.Short}_beam_hit01", HitSound = "enm_chaos_bullet_hit",
+		Speed = W( "beamParam.speed", 20 ), Life = W( "beamParam.lifeTime", 10 ), Trail = $"ef_en_{Info.Short}_beam01", TrailNose = Nose.MinusX, HitEffect = $"ef_en_{Info.Short}_beam_hit01", HitSound = "enm_chaos_bullet_hit",
 	};
 
 	/// <summary>Swings its tentacles; whoever they touch is hurt.</summary>
@@ -274,7 +273,7 @@ public sealed class ChaosFlyCell : ChaosCreature
 			var step = speed * Time.Delta;
 			var way = Scene.Trace.Sphere( Size.x * 0.8f, Middle, Middle + step ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris", "ragdoll" ).Run();
 			WorldPosition += way.EndPosition - way.StartPosition;
-			speed += Vector3.Down * StageRules.Current.Gravity * Time.Delta;
+			speed += Vector3.Down * Rules.Gravity * Time.Delta;
 			HitAround( Middle, Size.x + 0.2f * M, "zako_enemy_attack", hurt );
 			if ( way.Hit && way.Normal.z > 0.5f && speed.z < 0 ) break;
 			if ( way.Hit ) speed = speed.WithX( 0 ).WithY( 0 );

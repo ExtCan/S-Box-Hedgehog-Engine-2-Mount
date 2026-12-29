@@ -46,7 +46,7 @@ sealed class ClipEffects( HedgehogAnimator animator, Func<EffdbFile> sets, Func<
 		bool sound = mark.Effect is null;
 		int slot = sound ? mark.Sound.Slot : mark.Effect.Slot, layer = Math.Clamp( state.DefaultLayerIndex, 0, player.LayerCount - 1 );
 		var own = running.Find( r => r.Layer == layer && r.State == e.State && r.Slot == slot && r.Entry is null == sound );
-		if ( mark.Effect?.Mode == EffectTriggerMode.End )
+		if ( mark.Effect?.Mode == EffectTriggerMode.End || mark.Sound?.Mode == SoundTriggerMode.End )
 		{
 			if ( own is null ) return;
 			// What was started only once ends by itself.
@@ -59,7 +59,7 @@ sealed class ClipEffects( HedgehogAnimator animator, Func<EffdbFile> sets, Func<
 
 		var entry = sound ? null : AnimTriggers.ResolveEffect( sets(), machine.FindClip( e.Clip ), mark );
 		if ( !sound && entry is null ) return;
-		bool lasts = sound ? mark.Sound.Mode == SoundTriggerMode.Loop : mark.Effect.Mode != EffectTriggerMode.OneShot;
+		bool lasts = sound ? mark.Sound.Mode != SoundTriggerMode.OneShot : mark.Effect.Mode != EffectTriggerMode.OneShot;
 		if ( lasts && running.Find( r => r.Layer == layer && r.State != e.State && r.Lasts && r.Entry is null == sound && r.Alive
 			&& (sound || r.Entry.EffectName == entry.EffectName && r.Entry.BoneName == entry.BoneName) ) is { } same )
 		{

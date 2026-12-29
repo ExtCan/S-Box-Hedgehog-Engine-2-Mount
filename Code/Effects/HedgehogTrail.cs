@@ -30,7 +30,8 @@ sealed class HedgehogTrail
 	float strength;
 
 	/// <param name="numbers">The parameters all playable characters share.</param>
-	public HedgehogTrail( He2Mount host, PacArchive near, StageParameters numbers )
+	/// <param name="texture">What the streaks are drawn with.</param>
+	public HedgehogTrail( He2Mount host, PacArchive near, StageParameters numbers, string texture )
 	{
 		for ( int i = 0; numbers.Has( $"common.locus.data[{i}].width" ); i++ )
 		{
@@ -42,7 +43,7 @@ sealed class HedgehogTrail
 		// Further than this from one frame to the next, and he didn't go there himself.
 		longest = numbers.Number( "common.locus.data[0].distance", 10 ) * He2Space.Scale;
 		_ = Load();
-		async Task Load() => look = await EffectDefinition.Glow( host, near, "ef_y01_sd_locus01" );
+		async Task Load() => look = await EffectDefinition.Glow( host, near, texture );
 	}
 
 	/// <summary>Once a frame, after he was moved.</summary>

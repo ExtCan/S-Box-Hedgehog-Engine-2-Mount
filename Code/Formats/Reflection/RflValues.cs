@@ -38,7 +38,7 @@ public sealed class RflObject
 
 	/// <summary>
 	/// The field with this member name, or false. A member redeclared by a derived class hides the parent's one of the
-	/// same name, as in C++ (only ObjDashRollerSpawner.visual does this); both stay in <see cref="Fields"/>.
+	/// same name, as in C++ (ObjDashRollerSpawner.visual, for one); both stay in <see cref="Fields"/>.
 	/// </summary>
 	public bool TryGetField( string name, out RflField field )
 	{

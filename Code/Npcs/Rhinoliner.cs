@@ -110,7 +110,7 @@ public sealed class Rhinoliner : HedgehogEnemy
 		Motion.SetState( "jump_start", true );
 		var from = WorldPosition;
 		float seconds = MathF.Max( 0.4f, from.Distance( goal ) / M / MathF.Max( speed, 10 ) );
-		float height = StageRules.Current.Gravity * seconds * seconds / 8;
+		float height = Rules.Gravity * seconds * seconds / 8;
 		for ( float t = 0; t < seconds; t += Time.Delta )
 		{
 			float part = t / seconds;
@@ -132,7 +132,7 @@ public sealed class Rhinoliner : HedgehogEnemy
 
 	private protected override ShotKind Shot( string name ) => new()
 	{
-		Speed = 8, Life = 3, Radius = 0.7f, Falls = true, Blast = 2.5f, Model = Info.Extra.FirstOrDefault(), Trail = "ef_en_rhinoliner_bomb01", HitSound = "enm_rhinoliner_bomb_exp",
+		Speed = 8, Life = 3, Radius = 0.7f, Falls = true, Blast = 2.5f, Model = Info.Extra.FirstOrDefault(), HitEffect = "ef_en_rhinoliner_bomb01", HitSound = "enm_rhinoliner_bomb_exp",
 	};
 
 	IEnumerator Drive()

@@ -21,7 +21,7 @@ public enum ReflectionProbeShape : uint
 /// +0x00 "DPIC"  +0x04 u32 version (2)  +0x08 Probe* probes  +0x10 u64 count
 /// Probe (0x78): +0x00 float[12] 3x4 matrix, rows (rotation · scale | 0)  +0x30 float3 boxPosition  +0x3C float (1.0)
 ///               +0x40 float3 spherePosition  +0x4C float transitionFade  +0x50 char* textureName
-///               +0x58 u32 shape (0 box, 1 sphere)  +0x60 u64 runtime texture (0)  +0x68 u32 type2  +0x6C u32 type3
+///               +0x58 u32 shape (0 box, 1 sphere)  +0x60 u64 runtime texture (0)  +0x68 u32 type2  +0x6C u32 type3 (1 = without light)
 ///               +0x70 u32 parallax (1 = parallax-corrected)  +0x74 u32 unknown
 /// </code>
 /// The matrix rows are those of a column-vector matrix (v' = M · v): e.g. a probe rotated 20° about X stores rows
@@ -105,7 +105,15 @@ public sealed class ReflectionProbe
 	public ulong RuntimeTexture { get; init; }
 
 	public uint Type2 { get; init; }
+
+	/// <summary>1 where the light changes with the time of the day: see <see cref="IsUnlit"/>.</summary>
 	public uint Type3 { get; init; }
+
+	/// <summary>
+	/// The texture holds what the probe sees without any light, for the game to light it itself: several cubes in one, with
+	/// colours, the way surfaces face, how far they are, and in some what glows. Only in Sonic Frontiers.
+	/// </summary>
+	public bool IsUnlit => Type3 == 1;
 
 	/// <summary>1 if the reflection is parallax corrected.</summary>
 	public uint Parallax { get; init; }

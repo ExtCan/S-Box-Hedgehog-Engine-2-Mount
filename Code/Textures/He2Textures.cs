@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using HedgehogEngine2.Formats;
 using HedgehogEngine2.Formats.Textures;
 
@@ -21,13 +22,16 @@ public abstract partial class He2Mount
 
 	/// <summary>
 	/// The loader of the texture a file in <paramref name="near"/> refers to by name (its own archive, then its parents, then
-	/// any), or null when the game doesn't ship it.
+	/// any), or null when the game doesn't ship it. "name/1" is picture 1 of a stack by itself.
 	/// </summary>
 	public ResourceLoader FindTexture( PacArchive near, string name )
 	{
 		if ( string.IsNullOrEmpty( name ) ) return null;
-		var entry = Library.Resolve( near, name, "dds" );
-		return entry is null ? null : GetByPath( Asset( MountPaths.Of( entry, ".vtex" ) ) );
+		int cut = name.IndexOf( '/' );
+		var entry = Library.Resolve( near, cut < 0 ? name : name[..cut], "dds" );
+		if ( entry is null ) return null;
+		var path = Asset( MountPaths.Of( entry, ".vtex" ) );
+		return GetByPath( cut < 0 ? path : $"{path}{name[cut..]}.vtex" );
 	}
 }
 
@@ -43,20 +47,47 @@ public abstract partial class He2Mount
 /// uses it does without.
 /// </para>
 /// </summary>
-sealed class He2TextureLoader( PacEntry entry ) : ResourceLoader<He2Mount>
+sealed class He2TextureLoader( PacEntry entry, int picture = -1 ) : ResourceLoader<He2Mount>
 {
+	/// <summary>One picture of an array or a volume, <c>x.vtex/1.vtex</c>, for materials, which only take plain textures.</summary>
+	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
+	{
+		type = ResourceType.Texture;
+		if ( picture < 0 && name.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) && int.TryParse( name[..^5], out int number ) && number >= 0 )
+			return new He2TextureLoader( entry, number ) { Flags = ResourceFlags.DeveloperOnly };
+		type = ResourceType.None;
+		return null;
+	}
+
+	/// <summary>
+	/// So many are read at the same time. A stage asks for hundreds at once, and if all of them began together each would hold
+	/// its worker for seconds.
+	/// </summary>
+	static readonly SemaphoreSlim turns = new( 12 );
+
 	protected override async Task<object> LoadAsync()
 	{
 		// Not thrown on: the engine would hand the exception to every material that waits for the same texture
 		try
 		{
 			var host = Host;
-			var levels = await GameTask.RunInThreadAsync( () => He2Textures.OpenLevels( host, entry ) );
-			var data = levels is null ? await GameTask.RunInThreadAsync( () => He2Textures.Decode( host, entry ) ) : null;
+			var (levels, data) = await GameTask.RunInThreadAsync( async () =>
+			{
+				// Waited for on a worker, so that nobody's turn depends on what the main thread is doing.
+				await turns.WaitAsync();
+				try
+				{
+					var opened = He2Textures.OpenLevels( host, entry );
+					if ( opened is null ) await GameTask.Yield();
+					return (opened, opened is null ? He2Textures.Decode( host, entry ) : null);
+				}
+				finally { turns.Release(); }
+			} );
 			await GameTask.MainThread();
 			// The game was switched off meanwhile: a texture made now would take the name of the next mount's
 			if ( IsShutdown ) return null;
-			return levels is null ? He2Textures.Create( data, Path ) : He2Textures.Create( levels, Path );
+			if ( levels != null ) return He2Textures.Create( levels, Path );
+			return He2Textures.Create( picture < 0 ? data : data.Picture( picture ), Path );
 		}
 		catch ( Exception e ) when ( e is not OperationCanceledException )
 		{

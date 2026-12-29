@@ -14,6 +14,10 @@ public sealed class Man : HedgehogEnemy
 	/// <summary>Metres per second. The clip decides it in the game: this is where the feet don't slide.</summary>
 	const float RunSpeed = 6;
 
+	/// <summary>In Sonic Frontiers he is the Soldier: his cues are called otherwise, and his clip carries him.</summary>
+	bool Soldier => Info?.Game == FrontiersCatalogue.Game;
+	string Cue => Soldier ? "enm_man01" : "enm_human";
+
 	float Turning => C( "rotateSpeedMax", 300 );
 	float Reach => C( "attackRange", 4.5f );
 	int turn;
@@ -55,7 +59,7 @@ public sealed class Man : HedgehogEnemy
 		{
 			Show( "Run" );
 			TurnTo( Mover.Towards( Target.WorldPosition ), Turning );
-			Mover.Move( WorldRotation.Forward * RunSpeed * M );
+			Mover.Move( Soldier ? ClipSpeed.WithZ( 0 ) : WorldRotation.Forward * RunSpeed * M );
 			if ( Mover.AtEdge || Mover.Blocked.IsValid() && t > 0.5f && Mover.Velocity.Length < 0.5f * M ) { Show( "Idling" ); yield return Stay( 0.5f, Turning ); break; }
 			yield return null;
 		}
@@ -67,7 +71,7 @@ public sealed class Man : HedgehogEnemy
 		Motion.Set( "ATTACK_SPEED", 1 );
 		Motion.Set( "LR", Math.Clamp( -TurnTo( TargetAt - WorldPosition, 0 ) / 90, -1, 1 ) );
 		Motion.SetState( "Attack", true );
-		Say( "enm_human_arm_attack01" );
+		Say( Cue + "_arm_attack01" );
 		yield return Until( "attacking", 1.5f );
 		yield return Swing( 0.3f, "man_punch" );
 		yield return Stay( 2, 0, () => Motion.State != "Attack" || Motion.Finished );
@@ -77,7 +81,7 @@ public sealed class Man : HedgehogEnemy
 	IEnumerator Lariat()
 	{
 		Motion.SetState( "Lariat", true );
-		Say( "enm_human_swing_attack" );
+		Say( Cue + "_swing_attack" );
 		yield return Until( "Lariat", 1.5f );
 		yield return Swing( 0.5f, "man_lariat" );
 		yield return Stay( 3, 0, () => Motion.Finished );
@@ -101,11 +105,11 @@ public sealed class Man : HedgehogEnemy
 	IEnumerator Wave()
 	{
 		yield return Stay( 1, Turning, () => Off < 5 );
-		Say( "enm_human_wave_attack_pre" );
+		Say( Cue + "_wave_attack_pre" );
 		Motion.SetState( "Wave", true );
 		yield return Until( "CreateWave", 1.5f );
 		Fire( "wave", WorldPosition + WorldRotation.Forward * M + Vector3.Up * 0.6f * M, WorldRotation.Forward, null );
-		Say( "enm_human_wave_attack01" );
+		Say( Cue + "_wave_attack01" );
 		yield return Stay( 1 );
 		yield return Stand( "WaveEnd", 0, 2 );
 		yield return Stay( P.Number( "actionCoolTime[3]", 1 ), Turning * 0.5f );
@@ -127,7 +131,7 @@ public sealed class Man : HedgehogEnemy
 	protected override IEnumerator Perish( DamageInfo hit )
 	{
 		var push = ThrownBy( hit );
-		Say( "enm_human_dead" );
+		Say( Soldier ? "enm_man01_explosion" : "enm_human_dead" );
 		if ( push.Length > M )
 		{
 			Show( "BlownFront", 0.05f );
@@ -135,7 +139,7 @@ public sealed class Man : HedgehogEnemy
 			{
 				var way = Scene.Trace.Sphere( Size.x * 0.8f, Middle, Middle + push * Time.Delta ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris", "ragdoll" ).Run();
 				WorldPosition += way.EndPosition - way.StartPosition;
-				push += Vector3.Down * StageRules.Current.Gravity * Time.Delta;
+				push += Vector3.Down * Rules.Gravity * Time.Delta;
 				if ( way.Hit && t > 0.05f ) { if ( way.Normal.z > 0.6f && push.z < 0 ) break; push = push.WithX( 0 ).WithY( 0 ); }
 				yield return null;
 			}

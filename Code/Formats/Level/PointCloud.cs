@@ -7,17 +7,17 @@ using System.IO;
 using System.Numerics;
 
 /// <summary>
-/// Point-cloud instancing file ("CPIC" v2): <c>.pcmodel</c> places terrain/props (resource = a .terrain-model or
+/// Point-cloud instancing file ("CPIC"): <c>.pcmodel</c> places terrain/props (resource = a .terrain-model or
 /// .model), <c>.pccol</c> places collision (resource = a .btmesh) and <c>.pcrt</c> places local lights (resource = a
 /// .light). BINA v2 LE, offsets relative to the data start:
 /// <code>
-/// +0x00 "CPIC"  +0x04 u32 version (2)  +0x08 Instance* instances (0x18)  +0x10 u64 count
+/// +0x00 "CPIC"  +0x04 u32 version (2, or 1 in some files of Sonic Frontiers: same layout)  +0x08 Instance* instances (0x18)  +0x10 u64 count
 /// Instance (0x40): +0x00 char* name          "&lt;pcfile&gt;@&lt;resource&gt;__NNNN" or a designer name
 ///                  +0x08 char* resourceName  (strings are pooled: the name may share it)
 ///                  +0x10 float3 position     metres, world
 ///                  +0x1C float3 rotation     Euler angles, radians (x, y, z)
-///                  +0x28 u32 rotationOrder   1 = XYZ everywhere except 30 tilted shadow proxies (3, 4)
-///                  +0x2C float3 scale        non-uniform on ~1150 instances, never negative
+///                  +0x28 u32 rotationOrder   1 = XYZ except on 74 instances of both games (3, 4)
+///                  +0x2C float3 scale        often non-uniform; mirrored (z = -1) on 16 instances of Sonic Frontiers
 ///                  +0x38 u32 unknown (0)     +0x3C pad
 /// </code>
 /// The last instance's 4 pad bytes are not stored: the data block ends 4 bytes into it (dataSize = 0x18 + 0x40·count
@@ -52,7 +52,7 @@ public sealed class PointCloud
 		var r = LevelBinaReader.Open( file, "point cloud", pointerFields );
 		r.ExpectMagic( "CPIC" );
 		uint version = r.U32( 4 );
-		if ( version != 2 ) throw new NotSupportedException( $"point cloud version {version} is not supported (expected 2)" );
+		if ( version is not (1 or 2) ) throw new NotSupportedException( $"point cloud version {version} is not supported (expected 1 or 2)" );
 		long array = r.Pointer( 8 );
 		ulong count = r.U64( 0x10 );
 		if ( count > (ulong)(r.Limit / InstanceSize) + 1 ) throw new InvalidDataException( $"point cloud: {count} instances do not fit the file" );
@@ -81,8 +81,9 @@ public sealed class PointCloud
 
 /// <summary>
 /// Euler application order of a point-cloud instance, as stored (values from ucsl's pointcloud v2 enum; letters = the
-/// order the axis rotations are applied, first letter first). <see cref="XYZ"/> (R = Rz · Ry · Rx) is verified on the
-/// game data; 3 and 4 occur only on 30 shadow proxies tilted by 2° and are unverified.
+/// order the axis rotations are applied, first letter first). <see cref="XYZ"/> (R = Rz · Ry · Rx) and <see cref="ZXY"/>
+/// are verified on the games' data (a corner piece of a floor in Sonic Frontiers meets its neighbours only with ZXY);
+/// <see cref="XZY"/> occurs only on 12 buildings tilted by up to 3° and is unverified.
 /// </summary>
 public enum PointCloudRotationOrder : uint
 {

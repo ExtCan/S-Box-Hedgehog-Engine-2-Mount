@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace HedgehogEngine2;
 
@@ -17,8 +18,31 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	protected StageParameters P => (source ??= GetComponent<StageObject>( true ))?.Values ?? empty;
 	static readonly StageParameters empty = new( "" );
 
+	// What a player can change in the sandbox's inspector are properties that read and write the settings of the object beside
+	// them, so everything that goes by the settings sees the change, and copies and saved games have it too.
+	protected void Change( string name, float value ) => Source?.Set( name, value.ToString( CultureInfo.InvariantCulture ) );
+	protected void Change( string name, bool value ) => Source?.Set( name, value ? "true" : "false" );
+	protected void Change( string name, string value ) => Source?.Set( name, value );
+
+	/// <summary>Whether the object shows, for those that can work unseen.</summary>
+	protected bool IsSeen => !P.Has( "isVisible" ) || P.Flag( "isVisible" );
+
+	protected void See( bool visible )
+	{
+		if ( visible == IsSeen ) return;
+		Change( "isVisible", visible );
+		foreach ( var model in GetComponentsInChildren<ModelRenderer>( true ).ToArray() ) model.Enabled = visible;
+	}
+
 	/// <summary>The object it belongs to; null for one made by hand.</summary>
 	protected StageObject Source => source ??= GetComponent<StageObject>( true );
+
+	/// <summary>The game it is from, or null while that is switched off.</summary>
+	protected He2Mount Mount => StageInfo.GameOf( GameObject );
+
+	/// <summary>How its game's player falls, grinds and is hurt.</summary>
+	protected StageRules Rules => rules ??= StageRules.Of( Mount );
+	StageRules rules;
 
 	bool begun, waiting;
 
@@ -30,12 +54,34 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	void Ready()
 	{
 		if ( begun ) return;
+		Source?.Keep();
 		begun = true;
 		Begin();
 		// Some don't show before another object calls them, or before the ring in front of them was passed. Others only wait to
 		// make an entrance when their layer comes; nobody calls those.
-		waiting = P.Flag( "isWaitAppear" ) && Source?.Called == true || P.Flag( "challengeParam.isWait" ) || P.Flag( "isHideUntilEvent" );
+		waiting = P.Flag( "isWaitAppear" ) && Source?.Called == true || P.Flag( "challengeParam.isWait" ) || P.Flag( "isHideUntilEvent" ) || P.Is( "eventDriven", "EVENT_HIDE" );
 		if ( waiting ) Show( false );
+		ready = true;
+	}
+
+	/// <summary>Set up; what happens from now on is somebody's doing.</summary>
+	bool ready;
+
+	void Use()
+	{
+		if ( ready && Source is { } source ) source.UsedAt = Time.Now;
+	}
+
+	/// <summary>Puts a new one in its place that knows nothing of what has happened.</summary>
+	internal void Renew()
+	{
+		var type = TypeLibrary.GetType( GetType() );
+		var fresh = Components.Create( type, false );
+		foreach ( var p in type.Properties )
+			if ( p.HasAttribute<PropertyAttribute>() && !p.HasAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() && p.CanRead && p.CanWrite ) p.SetValue( fresh, p.GetValue( this ) );
+		bool on = Enabled;
+		Destroy();
+		fresh.Enabled = on;
 	}
 
 	/// <summary>Takes the starting state from the settings.</summary>
@@ -48,6 +94,7 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	internal void Hear( StageSignal signal )
 	{
 		Ready();
+		Use();
 		if ( waiting && signal == StageSignal.On )
 		{
 			waiting = false;
@@ -62,9 +109,10 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 
 	void ITriggerListener.OnTriggerEnter( Collider self, Collider other )
 	{
-		// A trigger that was just switched off still hears of the visitor's other colliders.
-		if ( IsProxy || !self.Active || StageActor.Of( other.GameObject ) is not { } actor ) return;
+		// A trigger that was just switched off still hears of the visitor's other colliders. What only a tool gets hold of is no trigger.
+		if ( IsProxy || !self.Active || !self.IsTrigger || StageActor.Of( other.GameObject ) is not { } actor ) return;
 		Ready();
+		Use();
 		int count = inside.GetValueOrDefault( actor );
 		inside[actor] = count + 1;
 		if ( count == 0 ) Touched( actor );
@@ -72,7 +120,7 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 
 	void ITriggerListener.OnTriggerExit( Collider self, Collider other )
 	{
-		if ( !other.IsValid() || other.GetComponentInParent<IStageActor>() is not { } actor || !inside.TryGetValue( actor, out int count ) ) return;
+		if ( !other.IsValid() || self is { IsTrigger: false } || other.GetComponentInParent<IStageActor>() is not { } actor || !inside.TryGetValue( actor, out int count ) ) return;
 		if ( count > 1 ) inside[actor] = count - 1;
 		else
 		{
@@ -95,6 +143,7 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	internal void StoodOn( IStageActor who )
 	{
 		Ready();
+		Use();
 		Stood( who );
 	}
 
@@ -108,6 +157,7 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	protected void Fire( string list = "actions", bool opposite = false )
 	{
 		IsOn = !opposite;
+		Use();
 		var events = StageEvents.Get( Scene );
 		for ( int i = 0, n = P.Count( list ); i < n; i++ )
 		{
@@ -126,8 +176,9 @@ public abstract class StageGimmick : Component, Component.ITriggerListener
 	/// <summary>Shows or hides everything the object consists of, itself staying awake.</summary>
 	protected void Show( bool visible )
 	{
+		Use();
 		foreach ( var part in GetComponentsInChildren<Component>( true ).ToArray() )
-			if ( part is ModelRenderer or Collider or ShapedModel or Light or HedgehogEffect or CueEmitter ) part.Enabled = visible;
+			if ( part is ModelRenderer or Collider or ShapedModel or Light or HedgehogEffect or CueEmitter or StagePath { Kind: StagePathKind.Grind } ) part.Enabled = visible;
 		if ( visible ) return;
 		// A trigger that is switched off sends no word that its visitors left. Kept, they would count as still inside when it
 		// comes back, and it would ignore them: an item box that returns couldn't be burst again.
@@ -201,6 +252,20 @@ public sealed class StageEvents : GameObjectSystem<StageEvents>
 		}
 	}
 
+	/// <summary>
+	/// Undoes what has happened to the stage since a time, for a player who starts again at a checkpoint. Only stages that have
+	/// checkpoints do that: on an island, and in White Space, everything stays as it is when somebody falls. False there.
+	/// </summary>
+	public bool Restart( float since )
+	{
+		if ( StageInfo.Of( Scene ) is not { } stage || stage.Code is ['w', _, 'r', ..] ) return false; // w1r03 and so on are the islands
+		var all = Scene.GetComponentsInChildren<StageObject>( true ).ToList();
+		if ( !all.Any( o => o.Class == "PointMarker" ) ) return false;
+		waiting.Clear();
+		foreach ( var used in all.Where( o => o.UsedAt > since ).ToArray() ) used.Restart();
+		return true;
+	}
+
 	/// <summary>Switches a whole layer of the stage, by the name of its file.</summary>
 	public void Layer( string name, bool on )
 	{
@@ -210,25 +275,31 @@ public sealed class StageEvents : GameObjectSystem<StageEvents>
 	}
 }
 
-/// <summary>Sounds and motions of stage objects: the one place that connects them to the sound and animation parts of the mount.</summary>
+/// <summary>
+/// Sounds and motions of stage objects: the one place that connects them to the sound and animation parts of the mount. They
+/// are taken from the game the object is from, or for something else, such as a player, from that of <c>from</c>.
+/// </summary>
 static class StageSounds
 {
 	/// <summary>Plays a cue of the game on an object. Nothing happens if the game doesn't have it.</summary>
-	public static void Play( GameObject at, string cue )
+	public static void Play( GameObject at, string cue, GameObject from = null )
 	{
-		if ( Application.IsHeadless || !at.IsValid() || He2Mount.Find( "shadowgenerations" ) is not { } mount ) return;
+		if ( Application.IsHeadless || !at.IsValid() || StageInfo.GameOf( from ?? at ) is not { } mount ) return;
 		// Things that disappear with the sound (rings) must not take it along.
-		He2Audio.PlayAt( mount, cue, at.WorldPosition );
+		He2Audio.PlayAt( mount, Named( mount, cue ), at.WorldPosition );
 	}
+
+	/// <summary>The sounds of the player's own moves are called alike in both games, but for the hero they begin with.</summary>
+	static string Named( He2Mount game, string cue ) => game.Game == He2Game.Frontiers && cue?.StartsWith( "sd_" ) == true ? "sn_" + cue[3..] : cue;
 
 	/// <summary>Plays a cue that goes on, on the object itself; whoever starts it stops it. Null when there is none.</summary>
 	public static CuePlayback Loop( GameObject at, string cue, float volume = 1 ) =>
-		string.IsNullOrEmpty( cue ) || Application.IsHeadless || !at.IsValid() || He2Mount.Find( "shadowgenerations" ) is not { } mount ? null : He2Audio.PlayOn( mount, cue, at, volume: volume );
+		string.IsNullOrEmpty( cue ) || Application.IsHeadless || !at.IsValid() || StageInfo.GameOf( at ) is not { } mount ? null : He2Audio.PlayOn( mount, Named( mount, cue ), at, volume: volume );
 
 	/// <summary>Plays an effect of the game at an object, in the object's own directions. It outlives the object.</summary>
-	public static void Effect( GameObject at, string name, Vector3 offset = default, float scale = 1 )
+	public static void Effect( GameObject at, string name, Vector3 offset = default, float scale = 1, GameObject from = null )
 	{
-		if ( string.IsNullOrEmpty( name ) || Application.IsHeadless || !at.IsValid() || He2Mount.Find( "shadowgenerations" ) is not { } mount ) return;
+		if ( string.IsNullOrEmpty( name ) || Application.IsHeadless || !at.IsValid() || StageInfo.GameOf( from ?? at ) is not { } mount ) return;
 		He2Effects.Play( mount, null, name, new Transform( at.WorldPosition + at.WorldRotation * offset, at.WorldRotation, scale ) );
 	}
 

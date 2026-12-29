@@ -21,7 +21,7 @@ public abstract partial class He2Mount
 	{
 		Shaders?.Clear();
 		Shaders = null;
-		He2MaterialMotion.Forget();
+		He2MaterialMotion.Forget( this );
 	}
 
 	/// <summary>
@@ -81,12 +81,15 @@ sealed class He2MaterialLoader( PacEntry entry, MeshRenderSlot slot ) : Resource
 		{
 			var file = MaterialFile.Read( entry.Read(), entry.Name );
 			var binding = MaterialBinding.Bind( file, host.Shaders.Get( file.ShaderName ) );
-			return (He2Look.Of( binding, slot ), He2MaterialMotion.LoopsOf( entry ));
+			return (He2Look.Of( binding, slot, host.Game ), He2MaterialMotion.LoopsOf( entry, host.Library ));
 		} );
 
-		// Every picture at once; each reads and decodes on its own worker.
-		var pictures = look.Textures.ToArray();
-		var loaded = await GameTask.WhenAll( pictures.Select( p => host.FindTexture( entry.Archive, p.Value )?.GetOrCreate() ?? GameTask.FromResult<object>( null ) ) );
+		// Every picture at once, those of flip-books too; each reads and decodes on its own worker.
+		var names = look.Textures.Values.Concat( loops.SelectMany( f => f.Textures ) ).Distinct().ToArray();
+		var loaded = await GameTask.WhenAll( names.Select( n => host.FindTexture( entry.Archive, n )?.GetOrCreate() ?? GameTask.FromResult<object>( null ) ) );
+		var pictures = new Dictionary<string, Texture>();
+		for ( int i = 0; i < names.Length; i++ )
+			if ( loaded[i] is Texture texture ) pictures[names[i]] = texture;
 
 		var material = Material.Create( Path, "shaders/hedgehog2.shader", false );
 		foreach ( var (feature, value) in look.Features )
@@ -101,10 +104,10 @@ sealed class He2MaterialLoader( PacEntry entry, MeshRenderSlot slot ) : Resource
 		foreach ( var (field, texture) in He2Textures.Neutral ) material.Set( field, texture );
 		material.Set( "Normal3", material.GetTexture( "Normal2" ) );
 		material.Set( "Glow2", material.GetTexture( "Glow" ) );
-		for ( int i = 0; i < pictures.Length; i++ )
-			if ( loaded[i] is Texture texture ) material.Set( pictures[i].Key, texture );
+		foreach ( var (field, name) in look.Textures )
+			if ( pictures.TryGetValue( name, out var texture ) ) material.Set( field, texture );
 
-		He2MaterialMotion.Add( material, look, loops );
+		He2MaterialMotion.Add( material, look, loops, pictures );
 		return material;
 	}
 }

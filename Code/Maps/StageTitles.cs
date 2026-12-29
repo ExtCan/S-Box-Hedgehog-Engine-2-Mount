@@ -1,3 +1,4 @@
+using System;
 using HedgehogEngine2.Formats;
 using HedgehogEngine2.Formats.Level;
 
@@ -10,13 +11,15 @@ sealed class GameText
 
 	public string this[string key] => texts.GetValueOrDefault( key );
 
-	/// <summary>Reads the sheets stage names are in.</summary>
-	public static GameText Load( PacLibrary library )
+	/// <summary>Reads the sheets a game's stage names are in.</summary>
+	public static GameText Load( He2Mount mount )
 	{
+		(string Archive, string Sheet)[] sheets = mount.Game == He2Game.Frontiers
+			? [("text/text_common_en", "Glossary"), ("text/text_common_en", "ui_Menu"), ("text/text_common_en", "ui_Hud"),
+				("text/text_objective_en", "Notice"), ("text/text_dlc_common_en", "TutorialText")]
+			: [("text/text_common_en", "Common"), ("text/text_common_en", "Challenge"), ("dlc/dlcmov/text/dlcmov_text_en", "DLC_ADD")];
 		var result = new GameText();
-		result.Add( library.Get( "text/text_common_en" )?.Find( "Common", "cnvrs-text" ) );
-		result.Add( library.Get( "text/text_common_en" )?.Find( "Challenge", "cnvrs-text" ) );
-		result.Add( library.Get( "dlc/dlcmov/text/dlcmov_text_en" )?.Find( "DLC_ADD", "cnvrs-text" ) );
+		foreach ( var (archive, sheet) in sheets ) result.Add( mount.Library.Get( archive )?.Find( sheet, "cnvrs-text" ) );
 		return result;
 	}
 
@@ -38,7 +41,8 @@ sealed class GameText
 			if ( key is null || text == 0 ) continue;
 			var letters = new char[length];
 			for ( int c = 0; c < length; c++ ) letters[c] = (char)r.U16( text + c * 2 );
-			texts[key] = new string( letters );
+			// Some begin with the name of an icon, closed by a zero.
+			texts[key] = new string( letters )[(Array.LastIndexOf( letters, '\0' ) + 1)..].TrimStart();
 		}
 	}
 }
@@ -46,6 +50,28 @@ sealed class GameText
 /// <summary>What the game calls its stages.</summary>
 static class StageTitles
 {
+	/// <summary>
+	/// A stage of Sonic Frontiers: "Kronos Island", "Cyber Space 1-1", "Kronos Island Battle Rush". The game shows only the
+	/// number of a cyberspace stage, and calls the place Cyber Space in its other texts. <paramref name="ground"/> is the
+	/// stage whose scenery it uses, which may be itself. The stage's code when the game has no name for it.
+	/// </summary>
+	public static string OfFrontiers( StageRow row, StageRow ground, GameText texts )
+	{
+		if ( row.CyberName is { } number ) return $"Cyber Space {number}";
+		// The islands in the order one visits them. The last chapter goes back to the last of them.
+		var island = texts[$"gls_island_{row.StageNo + 1}"] ?? texts[$"gls_island_{ground.StageNo + 1}"];
+		if ( row.HasAttr( "battlerush" ) ) return $"{island} {texts["menu_title_choice_battlerush_stagetitle"]}";
+		// Three titans one after another, for the one who has passed the four trials.
+		if ( row.HasAttr( "bossrush" ) ) return $"{texts["tu1000dlc_240"]} ({texts[$"hud_enemy_boss{ground.StageNo + 1}"]})";
+		if ( row.HasAttr( "mastertrial" ) ) return texts[$"tu1000dlc_2{row.Name[^1] - '2'}0"];
+		if ( row.HasAttr( "extra" ) && island is not null ) return $"{island} ({texts["tu1000dlc_250"]})";
+		return island ?? texts[
+			row.HasAttr( "lastboss" ) ? "hud_enemy_boss5"
+			: row.HasAttr( "hacking" ) ? "menu_mapicon_hack"
+			: row.HasAttr( "minigame" ) ? "menu_mapicon_fish"
+			: row.HasAttr( "tutorial" ) ? "nt_practice_100" : ""] ?? row.Name;
+	}
+
 	/// <summary>
 	/// "SPACE COLONY ARK ACT 1", in the capitals of the game's own labels. A challenge has its own name first and the stage
 	/// in brackets: map pickers cut long titles off, and all the runs of one stage would read the same. The stage's code

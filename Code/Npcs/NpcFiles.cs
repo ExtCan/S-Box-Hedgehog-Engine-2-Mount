@@ -15,16 +15,22 @@ static class NpcFiles
 {
 	static readonly Dictionary<string, StageParameters> configs = new( StringComparer.OrdinalIgnoreCase );
 	static readonly Dictionary<string, EffdbFile> effects = new( StringComparer.OrdinalIgnoreCase );
-	static Dictionary<string, EnemyAttack> attacks;
+	static readonly Dictionary<string, Dictionary<string, EnemyAttack>> attacks = new();
 
-	public static He2Mount Mount => He2Mount.Find( "shadowgenerations" );
+	/// <summary>The game somebody is from.</summary>
+	public static He2Mount MountOf( NpcKind kind ) => He2Mount.Find( kind?.Game ?? "shadowgenerations" );
 
-	public static void Clear()
+	/// <summary>What was read from a file, by game and place.</summary>
+	static string Key( He2Mount mount, string path ) => $"{mount?.Ident}:{path}";
+
+	/// <summary>Forgets what was read from one game.</summary>
+	public static void Clear( He2Mount mount )
 	{
-		lock ( configs ) configs.Clear();
-		effects.Clear();
-		models.Clear();
-		attacks = null;
+		void Drop<T>( Dictionary<string, T> of ) { foreach ( var key in of.Keys.Where( k => k.StartsWith( Key( mount, "" ) ) ).ToList() ) of.Remove( key ); }
+		lock ( configs ) Drop( configs );
+		Drop( effects );
+		Drop( models );
+		attacks.Remove( mount.Ident );
 	}
 
 	/// <summary>A parameter file as readable values: <c>enemy/eggpawn/enm_eggpawn</c>. Any thread.</summary>
@@ -33,16 +39,17 @@ static class NpcFiles
 		if ( mount?.Library is not { } library || string.IsNullOrEmpty( path ) ) return none;
 		lock ( configs )
 		{
-			if ( configs.TryGetValue( path, out var known ) ) return known;
+			var key = Key( mount, path );
+			if ( configs.TryGetValue( key, out var known ) ) return known;
 			int cut = path.LastIndexOf( '/' );
 			StageParameters read = none;
 			try
 			{
-				if ( library.Get( path[..cut] )?.Find( path[(cut + 1)..], "rfl" ) is { } entry ) read = new StageParameters( StageParameters.Write( RflFile.Read( entry, SxsgTemplates.Get() ).Root ) );
+				if ( library.Get( path[..cut] )?.Find( path[(cut + 1)..], "rfl" ) is { } entry ) read = new StageParameters( StageParameters.Write( RflFile.Read( entry, mount.Templates ).Root ) );
 				else Log.Warning( $"{path}.rfl is missing" );
 			}
 			catch ( Exception e ) { Log.Warning( $"{path}.rfl: {e.Message}" ); }
-			return configs[path] = read;
+			return configs[key] = read;
 		}
 	}
 	static readonly StageParameters none = new( "" );
@@ -51,7 +58,7 @@ static class NpcFiles
 	public static EffdbFile Effects( He2Mount mount, PacArchive home, string machine )
 	{
 		if ( home is null || string.IsNullOrEmpty( machine ) ) return null;
-		var key = home.Key + "/" + machine;
+		var key = Key( mount, home.Key + "/" + machine );
 		if ( effects.TryGetValue( key, out var known ) ) return known;
 		EffdbFile read = null;
 		try { if ( mount.Library.Resolve( home, machine, "effdb" ) is { } entry ) read = EffdbFile.Read( entry.Read() ); }
@@ -60,7 +67,7 @@ static class NpcFiles
 	}
 
 	/// <summary>A model that was loaded together with the NPC, or null: nothing may wait for a file in the middle of a fight.</summary>
-	public static Model Loaded( He2Mount mount, string path ) => models.TryGetValue( path, out var model ) && model.IsValid() ? model : null;
+	public static Model Loaded( He2Mount mount, string path ) => models.TryGetValue( Key( mount, path ), out var model ) && model.IsValid() ? model : null;
 	static readonly Dictionary<string, Model> models = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>Loads models ahead for <see cref="Loaded"/>. Main thread.</summary>
@@ -68,7 +75,7 @@ static class NpcFiles
 	{
 		foreach ( var path in paths )
 			if ( Loaded( mount, path ) is null && mount.GetByPath( mount.Asset( path ) ) is { } loader && await loader.GetOrCreate() is Model model )
-				models[path] = model;
+				models[Key( mount, path )] = model;
 		await GameTask.MainThread();
 	}
 
@@ -89,17 +96,20 @@ static class NpcFiles
 	}
 
 	/// <summary>An attack by its name in the game's table.</summary>
-	public static EnemyAttack Attack( string name )
+	public static EnemyAttack Attack( He2Mount mount, string name )
 	{
-		if ( attacks is null && Mount?.Library?.Archives.Select( a => a.Find( "enemy_attack_database", "rfl" ) ).FirstOrDefault( e => e is not null ) is { } table )
+		if ( mount is null ) return new EnemyAttack( 1, 0, 0 );
+		if ( !attacks.TryGetValue( mount.Ident, out var known ) && mount.Library?.Archives.Select( a => a.Find( "enemy_attack_database", "rfl" ) ).FirstOrDefault( e => e is not null ) is { } table )
 		{
 			var read = new Dictionary<string, EnemyAttack>( StringComparer.OrdinalIgnoreCase );
-			foreach ( var row in Rows( RflFile.Read( table, SxsgTemplates.Get() ).Root ) )
+			// Sonic Frontiers counts in Rings: twenty for the smallest blow.
+			float point = mount.Game == He2Game.Frontiers ? 20 : 1;
+			foreach ( var row in Rows( RflFile.Read( table, mount.Templates ).Root ) )
 				if ( row.Get( "name" ) is string { Length: > 0 } key )
-					read.TryAdd( key, new EnemyAttack( row.Get( "damage" ) is int d ? d : 0, row.GetFloat( "velocityX" ), row.GetFloat( "velocityY" ) ) );
-			attacks = read;
+					read.TryAdd( key, new EnemyAttack( row.Get( "damage" ) is int d ? d / point : 0, row.GetFloat( "velocityX" ), row.GetFloat( "velocityY" ) ) );
+			attacks[mount.Ident] = known = read;
 		}
-		return attacks is not null && attacks.TryGetValue( name ?? "", out var attack ) ? attack : new EnemyAttack( 1, 0, 0 );
+		return known is not null && known.TryGetValue( name ?? "", out var attack ) ? attack : new EnemyAttack( 1, 0, 0 );
 	}
 
 	/// <summary>Every block within a block, however deep.</summary>

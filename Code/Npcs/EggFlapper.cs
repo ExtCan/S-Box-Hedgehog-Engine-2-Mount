@@ -42,7 +42,7 @@ public sealed class EggFlapper : HedgehogEnemy
 		Say( "enm_eggflapper_missile_charge" );
 		Motion.SetState( "ATTACK", true );
 		yield return Stay( P.Number( "attackCannonReadyTime" ), Turning );
-		var from = Middle + WorldRotation.Forward * Size.x * 1.5f;
+		var from = Motion.Bone( "Missile_eff" ).Position;
 		Motion.SetState( "ATTACK_END", true );
 		Fire( "missile", from, TargetAt - from, Target );
 		Say( "enm_eggflapper_missile_shot" );
@@ -51,8 +51,8 @@ public sealed class EggFlapper : HedgehogEnemy
 
 	private protected override ShotKind Shot( string name ) => new()
 	{
-		Speed = P.Number( "attackCannonSpeed" ), Life = P.Number( "attackCannonLifeTime" ), Blast = P.Number( "attackCannonRadius" ), Model = Info.Extra.FirstOrDefault(),
-		Trail = "ef_en_eggflappercan_missile01", HitEffect = "ef_en_eggflappercan_missile_hit01", HitSound = "enm_eggflapper_missile_hit",
+		Speed = P.Number( "attackCannonSpeed" ), Life = P.Number( "attackCannonLifeTime" ), Blast = P.Number( "attackCannonRadius" ), Model = Info.Extra.FirstOrDefault(), ModelNose = Nose.X,
+		Trail = "ef_en_eggflappercan_missile01", TrailNose = Nose.X, HitEffect = "ef_en_eggflappercan_missile_hit01", HitSound = "enm_eggflapper_missile_hit",
 	};
 
 	IEnumerator Needles()

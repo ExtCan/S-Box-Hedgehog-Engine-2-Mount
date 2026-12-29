@@ -4,8 +4,11 @@ namespace HedgehogEngine2;
 
 /// <summary>Something a stage object threw: flies on, hurts whoever it meets, and is gone at the end of its life.</summary>
 [Title( "Stage Shot" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "rocket_launch" )]
-public sealed class StageShot : Component, Component.ITriggerListener
+public sealed class StageShot : Component, Component.ITriggerListener, IFromGame
 {
+	/// <summary>The game of the object that threw it.</summary>
+	[Property] public string Game { get; set; }
+
 	/// <summary>Units per second; it gets faster by <see cref="Acceleration"/> up to <see cref="Fastest"/>.</summary>
 	[Property] public Vector3 Velocity { get; set; }
 	[Property] public float Acceleration { get; set; }
@@ -38,7 +41,7 @@ public sealed class StageShot : Component, Component.ITriggerListener
 		go.Enabled = true;
 		go.Tags.Add( "debris" );
 		var shot = go.AddComponent<StageShot>();
-		shot.From = from;
+		(shot.From, shot.Game) = (from, StageInfo.GameOf( from )?.Ident);
 		shot.sound = StageSounds.Loop( go, cue );
 		return shot;
 	}
@@ -63,7 +66,7 @@ public sealed class StageShot : Component, Component.ITriggerListener
 		if ( Acceleration > 0 && speed < Fastest ) Velocity = Velocity.Normal * MathF.Min( Fastest, speed + Acceleration * Time.Delta );
 		Velocity += Vector3.Down * Pull * Time.Delta;
 		var to = WorldPosition + Velocity * Time.Delta;
-		var ground = Scene.Trace.Sphere( MathF.Max( Radius, 1 ), WorldPosition, to ).IgnoreGameObjectHierarchy( GameObject ).IgnoreGameObjectHierarchy( From ).WithoutTags( "debris", "player" ).Run();
+		var ground = Scene.Trace.Sphere( MathF.Max( Radius, 1 ), WorldPosition, to ).IgnoreGameObjectHierarchy( GameObject ).IgnoreGameObjectHierarchy( From ).WithoutTags( "trigger", "debris", "player" ).Run();
 		if ( ground.Hit && !ground.StartedSolid )
 		{
 			if ( Pull <= 0 )
@@ -108,6 +111,17 @@ public sealed class MissileGimmick : StageGimmick
 		if ( was && !off ) nextAt = Time.Now + P.Number( Set + "wait_time_ready" );
 	}
 
+	/// <summary>Plays an effect on a node of a thing's model, if it has that node.</summary>
+	bool OnNode( GameObject go, string node, string effect )
+	{
+		var shown = go.Components.GetAll<ModelRenderer>( FindMode.EnabledInSelfAndDescendants ).FirstOrDefault( r => r.Model?.Bones.HasBone( node ) == true );
+		if ( shown is null ) return false;
+		if ( shown is SkinnedModelRenderer posed ) He2Effects.PlayOnBone( posed, node, Mount, null, effect );
+		// Nothing moves in it: the node is where the model has it.
+		else He2Effects.PlayOn( shown.GameObject, Mount, null, effect, shown.Model.GetBoneTransform( shown.Model.Bones.GetBone( node ).Index ) );
+		return true;
+	}
+
 	protected override void OnFixedUpdate()
 	{
 		if ( off || Time.Now < nextAt ) return;
@@ -125,9 +139,20 @@ public sealed class MissileGimmick : StageGimmick
 		var box = shot.AddComponent<BoxCollider>();
 		(box.Scale, box.IsTrigger) = (new Vector3( length, P.Is( "small_missile_collision_size_type", "Diameter_x_Width" ) ? P.Number( "small_missile_width" ) : across, across ) * M, true);
 		StageSounds.Animate( shot.GameObject, "roll", loop: true );
-		if ( !Application.IsHeadless && He2Mount.Find( "shadowgenerations" ) is { } mount )
-			He2Effects.PlayOn( shot.GameObject, mount, null, big ? "ef_ob_arkturret_missile01" : "ef_ob_screwmissile01_jet01" );
-		Effect( big ? "ef_ob_arkturret_shot01" : "ef_ob_screwmissile01_launch01" );
+		if ( !Application.IsHeadless && Mount is { } mount )
+		{
+			// Fire and wind belong to a node at its tail
+			var (fire, tail) = big ? ("ef_ob_arkturret_missile01", "Eff_Jet") : ("ef_ob_screwmissile01_jet01", "Eff_jet");
+			if ( !OnNode( shot.GameObject, tail, fire ) )
+			{
+				// The big one's model has no such node: its fire goes to the end of it.
+				var end = new GameObject( shot.GameObject, true, tail );
+				if ( shot.GetComponentInChildren<ModelRenderer>( true )?.Model is { } shape ) end.LocalPosition = Vector3.Forward * shape.Bounds.Mins.x;
+				He2Effects.PlayOn( end, mount, null, fire );
+			}
+			if ( !big ) Effect( "ef_ob_screwmissile01_launch01" );
+			else if ( !OnNode( GameObject, "pipe", "ef_ob_arkturret_shot01" ) ) Effect( "ef_ob_arkturret_shot01" );
+		}
 		// The designers can mute them where many shoot at once.
 		if ( big || !P.Has( "small_missile_se_flags[0]" ) || P.Flag( "small_missile_se_flags[0]" ) ) Sound( big ? "obj_z01_bigbattery_shot" : "obj_z01_smallbattery_shot" );
 	}
@@ -210,7 +235,7 @@ public sealed class TornadoGimmick : StageGimmick
 	protected override void OnFixedUpdate()
 	{
 		if ( over ) return;
-		if ( !Application.IsHeadless && !whirl.IsValid() && He2Mount.Find( "shadowgenerations" ) is { } mount )
+		if ( !Application.IsHeadless && !whirl.IsValid() && Mount is { } mount )
 		{
 			whirl = He2Effects.PlayOn( GameObject, mount, null, P.Is( "visualType", "VISUAL_B" ) ? "ef_en_dcore_windtornado01_start01_loop" : "ef_en_dcore_firetornado01_start01_loop" );
 			roar ??= StageSounds.Loop( GameObject, "enm_dmacho_tornard_loop" );
@@ -218,7 +243,7 @@ public sealed class TornadoGimmick : StageGimmick
 		foreach ( var who in Inside.ToArray() )
 		{
 			who.Damage( GameObject );
-			StageSounds.Effect( who.GameObject, "ef_pl_damage01" );
+			StageSounds.Effect( who.GameObject, "ef_pl_damage01", from: GameObject );
 		}
 	}
 }
@@ -274,7 +299,7 @@ public sealed class FlamesGimmick : StageGimmick
 			if ( fire is not null ) Quiet();
 			return;
 		}
-		if ( !Application.IsHeadless && !fire.IsValid() && He2Mount.Find( "shadowgenerations" ) is { } mount )
+		if ( !Application.IsHeadless && !fire.IsValid() && Mount is { } mount )
 		{
 			fire = He2Effects.PlayOn( GameObject, mount, null, P.Is( "flameSize", "SIZE_B" ) ? "ef_en_gunhelicoptersmall_groundfire02" : "ef_en_gunhelicoptersmall_groundfire01" );
 			crackle ??= StageSounds.Loop( GameObject, "obj_z20_fire" );

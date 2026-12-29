@@ -112,6 +112,7 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 		playing = new PlayingEffect( definition, (uint)System.Random.Shared.Next() ) { EndsItself = EndsItself };
 		builder ??= new EffectBuilder();
 		place = Where();
+		groundFrom = null;
 	}
 
 	/// <summary>Ends the effect gently: nothing new appears, what is there fades or lives on as the effect's files say.</summary>
@@ -168,9 +169,21 @@ public sealed class HedgehogEffect : Component, Component.ExecuteInEditor
 		var rotation = new System.Numerics.Quaternion( place.Rotation.y, place.Rotation.z, place.Rotation.x, place.Rotation.w );
 		playing.Root = System.Numerics.Matrix4x4.CreateScale( Math.Max( MathF.Abs( place.Scale.y ), 1e-4f ), Math.Max( MathF.Abs( place.Scale.z ), 1e-4f ), Math.Max( MathF.Abs( place.Scale.x ), 1e-4f ) )
 			* System.Numerics.Matrix4x4.CreateFromQuaternion( rotation ) * System.Numerics.Matrix4x4.CreateTranslation( ToGame( place.Position ) );
+		if ( definition.MarkReach > 0 && (groundFrom is not { } last || last.Distance( place.Position ) > 2) ) FindGround();
 		playing.Camera = ToGame( camera );
 		playing.PixelsPerMetre = pixelsPerMetre;
 		return true;
+	}
+
+	Vector3? groundFrom;
+
+	/// <summary>Finds what the effect's marks lie on: the next solid thing below it, but nobody's body. Below is the effect's own down.</summary>
+	void FindGround()
+	{
+		groundFrom = place.Position;
+		var (up, reach) = (place.Rotation.Up, definition.MarkReach * MathF.Abs( place.Scale.z ) * He2Space.Scale);
+		var hit = Scene.Trace.Ray( place.Position + up * MathF.Min( reach, He2Space.Scale ), place.Position - up * reach ).IgnoreDynamic().WithoutTags( "trigger", "debris", "ragdoll", "player", "npc" ).Run();
+		playing.Ground = hit.Hit && !hit.StartedSolid ? (ToGame( hit.EndPosition ), new System.Numerics.Vector3( hit.Normal.y, hit.Normal.z, hit.Normal.x )) : null;
 	}
 
 	static System.Numerics.Vector3 ToGame( Vector3 v ) => new System.Numerics.Vector3( v.y, v.z, v.x ) / He2Space.Scale;

@@ -18,7 +18,7 @@ public sealed class StageNavigation : Component
 
 	protected override void OnUpdate()
 	{
-		if ( !next || !Scene.NavMesh.IsEnabled ) return;
+		if ( !next || !Scene.NavMesh.IsEnabled || StageSteps.LeavesOut( "navigation" ) ) return;
 		next = 0.5f;
 		foreach ( var agent in Scene.GetAllComponents<NavMeshAgent>() ) Ask( agent.WorldPosition );
 		foreach ( var player in Scene.GetAllComponents<PlayerController>() ) Ask( player.WorldPosition );
@@ -27,6 +27,7 @@ public sealed class StageNavigation : Component
 	/// <summary>Has the mesh around a place made, if it isn't yet.</summary>
 	public void Ask( Vector3 around )
 	{
+		if ( asked.Count == 0 ) StageSteps.Begin( GetComponent<StageInfo>()?.Code, "finding out where one can walk" );
 		int reach = (int)(Reach / Tile), x = (int)System.MathF.Floor( around.x / Tile ), y = (int)System.MathF.Floor( around.y / Tile );
 		for ( int i = x - reach; i <= x + reach; i++ )
 			for ( int j = y - reach; j <= y + reach; j++ )

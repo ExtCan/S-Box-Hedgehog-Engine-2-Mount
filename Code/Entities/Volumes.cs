@@ -151,7 +151,7 @@ public sealed class MusicGimmick : VolumeGimmick
 	void Change( IStageActor who, string set )
 	{
 		if ( who.GameObject.IsProxy || Application.IsHeadless || P.Text( set + "cueName" ) is not { Length: > 0 } cue ) return;
-		He2Music.Play( He2Mount.Find( "shadowgenerations" ), cue, P.Number( set + "fadeOutTime", 1 ) );
+		He2Music.Play( Mount, cue, P.Number( set + "fadeOutTime", 1 ) );
 	}
 }
 
@@ -161,7 +161,7 @@ public sealed class VoiceGimmick : VolumeGimmick
 {
 	protected override void Enter( IStageActor who )
 	{
-		if ( who.GameObject.IsProxy || Application.IsHeadless || He2Mount.Find( "shadowgenerations" ) is not { } mount ) return;
+		if ( who.GameObject.IsProxy || Application.IsHeadless || Mount is not { } mount ) return;
 		var label = P.Text( "labelName", P.Text( "labelNames[0]" ) );
 		if ( label != "" ) He2Audio.Play( mount, label );
 	}
@@ -272,7 +272,7 @@ public sealed class InputGuideGimmick : VolumeGimmick
 		}
 		var button = Button( P.Text( "guideType" ) );
 		var control = PlayableCharacter.Controls.First( c => c.Button == button );
-		Shown = $"[{Input.GetButtonOrigin( Input.UsingController ? control.Gamepad : control.Keyboard )?.ToUpperInvariant()}]  {control.Title}";
+		Shown = $"[{PlayableCharacter.KeyName( button )}]  {control.Title}";
 		if ( Application.IsHeadless || !Scene.Camera.IsValid() ) return;
 
 		using var hud = Scene.Camera.BeginHud();

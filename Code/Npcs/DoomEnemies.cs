@@ -70,7 +70,7 @@ public abstract class DoomEnemy : HedgehogEnemy
 			var step = speed * Time.Delta;
 			var way = Scene.Trace.Sphere( Size.x * 0.8f, Middle, Middle + step ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris", "ragdoll" ).Run();
 			WorldPosition += way.EndPosition - way.StartPosition;
-			speed += Vector3.Down * StageRules.Current.Gravity * Time.Delta;
+			speed += Vector3.Down * Rules.Gravity * Time.Delta;
 			if ( way.Hit && t > 0.05f )
 			{
 				if ( MathF.Abs( way.Normal.z ) < 0.6f ) { atWall = true; WorldRotation = Rotation.LookAt( way.Normal.WithZ( 0 ) ); break; }
@@ -315,7 +315,7 @@ public sealed class DoomSalvo : DoomEnemy
 			for ( int i = 0; i < 5 && Target.IsValid(); i++ )
 			{
 				Motion.SetState( "ATTACK_RAPID_FIRE_SHOT", true );
-				var from = Middle + WorldRotation * He2Space.Position( Config.Vector( Config.Ending( L + "launch_position_offset" ) ) ) * 0.3f + WorldRotation.Forward * Size.x * 1.2f;
+				var from = WorldPosition + WorldRotation * He2Space.Position( Config.Vector( Config.Ending( L + "launch_position_offset" ) ) );
 				Fire( "laser", from, WorldRotation * He2Space.Direction( Config.Vector( Config.Ending( L + "launch_direction" ) ) ), Target );
 				Say( "enm_dsalvo_laser_fire" );
 				for ( float t = 0; t < C( "shootHomingLaserRapidFireInterval" ); t += Time.Delta ) { Keep(); yield return null; }
@@ -339,7 +339,7 @@ public sealed class DoomSalvo : DoomEnemy
 	private protected override ShotKind Shot( string name ) => new()
 	{
 		Speed = C( "speedMin" ), EndSpeed = C( "speedMax" ), Life = Config.Number( Config.Ending( L + "lifeTime" ) ), Turn = Config.Number( Config.Ending( L + "angularSpeed" ) ), TurnTime = Config.Number( Config.Ending( L + "onTimeAtStart" ) ),
-		Radius = Config.Number( Config.Ending( L + "radius" ) ) / 2, Trail = "ef_en_dsalvo_laser01", HitEffect = "ef_en_dsalvo_laser_hit01", HitSound = "enm_dsalvo_laser_floor",
+		Radius = Config.Number( Config.Ending( L + "radius" ) ) / 2, Trail = "ef_en_dsalvo_laser01", TrailNose = Nose.MinusX, HitEffect = "ef_en_dsalvo_laser_hit01", HitSound = "enm_dsalvo_laser_floor",
 	};
 }
 

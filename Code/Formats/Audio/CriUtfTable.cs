@@ -153,7 +153,14 @@ public sealed class CriUtfTable
 			columns[i] = column;
 			byName.TryAdd( column.Name, i );
 		}
-		if ( rowOffset > RowWidth ) throw new InvalidDataException( $"@UTF {Name}: per-row columns need {rowOffset} bytes, rows are {RowWidth}." );
+		if ( rowOffset > RowWidth )
+		{
+			// Sonic Frontiers' sheets got their last three columns (24 bytes) without the width of their only row being raised.
+			// The width matters only from the second row on, so such a row is fine as long as it ends before the strings.
+			if ( RowCount > 1 || rowsStart + rowOffset > stringsStart )
+				throw new InvalidDataException( $"@UTF {Name}: per-row columns need {rowOffset} bytes, rows are {RowWidth}." );
+			RowWidth = rowOffset;
+		}
 	}
 
 	public static int SizeOf( CriUtfType type ) => type switch

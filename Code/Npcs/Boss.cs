@@ -14,8 +14,20 @@ sealed record BossAct( params string[] States )
 	public int Main { get; init; }
 	public float After { get; init; }
 
+	/// <summary>Mark on the clip from which on it does, instead of a time, and for how many seconds when that is over before the clip is.</summary>
+	public string Mark { get; init; }
+	public float Lasts { get; init; } = 6;
+
 	/// <summary>Seconds a state that loops goes on.</summary>
 	public float Loop { get; init; } = 1;
+
+	/// <summary>Metres per second it runs or flies at its enemy with meanwhile.</summary>
+	public float Rush { get; init; }
+
+	/// <summary>What its settings or its file call these speeds and the time a shot flies: where they have them, those count.</summary>
+	public string RushAt { get; init; }
+	public string SpeedAt { get; init; }
+	public string LifeAt { get; init; }
 
 	/// <summary>Name in the game's table of attacks.</summary>
 	public string Attack { get; init; } = "zako_enemy_attack";
@@ -32,6 +44,8 @@ sealed record BossAct( params string[] States )
 	public ShotKind Shot { get; init; }
 	public int Shots { get; init; } = 1;
 	public float Pause { get; init; } = 0.3f;
+	/// <summary>Degrees by which the first of them goes too low and the last one still does: they creep up on their enemy.</summary>
+	public (float First, float Last) Low { get; init; }
 
 	public string Cue { get; init; }
 	public string HitCue { get; init; }
@@ -54,6 +68,13 @@ sealed record BossManner( string Idle, BossAct[] Acts )
 	public string WalkState { get; init; }
 	public bool Flies { get; init; }
 	public float Sight { get; init; } = 100;
+	/// <summary>What its settings or its file call that. With neither it sees as far as they say in the usual place.</summary>
+	public string SightAt { get; init; }
+	/// <summary>Its clips carry it: they say how far it goes with a step or a blow, and its states whether they loop.</summary>
+	public bool Strides { get; init; }
+	/// <summary>Explosions at the end, and their sound.</summary>
+	public int Blasts { get; init; } = 6;
+	public string DeadCue { get; init; } = "enm_common_dead";
 
 	static readonly Dictionary<string, BossManner> all = new()
 	{
@@ -67,21 +88,21 @@ sealed record BossManner( string Idle, BossAct[] Acts )
 
 		["metaloverload"] = new( "idle01_loop", [
 			new( "attack_missile_start", "attack_missile_loop", "attack_missile_end" ) { Main = 1, Loop = 2.5f, Bones = ["Spine2"], Shots = 6, Pause = 0.35f, Cue = "boss_overlord_missile_start", HitCue = "boss_overlord_missile_fire",
-				Shot = new() { Attack = "metaloverload_missile", Speed = 35, Life = 6, Turn = 60, Radius = 0.6f, Blast = 2.5f, Model = "boss/metaloverload/bos_metaloverload_missile.vmdl", Trail = "ef_bo_metaloverload_missile01_jet01", HitEffect = "ef_bo_metaloverload_missile01_hit01", HitSound = "boss_overlord_missile_explosion" } },
-			new( "attack_tail04" ) { To = 45, Bones = ["Tail8", "Tail6", "Tail4", "Hand_L"], Reach = 5, Attack = "metaloverload_tail", Cue = "boss_overlord_tail_charge1", HitCue = "boss_overlord_swing" },
+				Shot = new() { Attack = "metaloverload_missile", Speed = 35, Life = 6, Turn = 60, Radius = 0.6f, Blast = 2.5f, Model = "boss/metaloverload/bos_metaloverload_missile.vmdl", ModelNose = Nose.X, Trail = "ef_bo_metaloverload_missile01_jet01", TrailNose = Nose.X, HitEffect = "ef_bo_metaloverload_missile01_hit01", HitSound = "boss_overlord_missile_explosion" } },
+			new( "attack_tail04" ) { To = 45, Bones = ["Tail08", "Tail06", "Tail04", "Hand_L"], Reach = 5, Attack = "metaloverload_tail", Cue = "boss_overlord_tail_charge1", HitCue = "boss_overlord_swing" },
 			new( "attack_crystal_start", "attack_crystal_loop", "attack_crystal" ) { From = 20, Main = 2, After = 0.3f, Loop = 1.5f, Bones = ["Claw_U"], Cue = "boss_overlord_crystal_start", HitCue = "boss_overlord_crystal_strike_mol",
 				Shot = new() { Attack = "metaloverload_missile", Speed = 40, Life = 5, Turn = 20, Radius = 2, Blast = 4, Model = "boss/metaloverload/bos_metaloverload_crystal.vmdl", Trail = "ef_bo_metaloverload_crystal01", HitEffect = "ef_bo_metaloverload_crystal01_exp01", HitSound = "boss_overlord_crystal_explosion" } },
 		] ) { Damage = ["damage_core", "damage02_small"], Dead = ["damage_rush_start", "damage_rush_loop"], Voice = "boss_overlord_damage_s", DeadEffect = "ef_bo_metaloverload_gastank01_exp01", Flies = true, Sight = 200, Turning = 30 },
 
 		["mephiles"] = new( "idle_loop", [
 			new( "attack_energy_bullet_charge_start", "attack_energy_bullet_charge_loop", "attack_energy_bullet_shot" ) { From = 6, Main = 2, Bones = ["Eff_Hand_R"], Shots = 3, Pause = 0.15f, Cue = "bos_mephiles_photon_absorb", HitCue = "bos_mephiles_photon",
-				Shot = new() { Speed = 25, Life = 5, Turn = 60, Trail = "ef_bo_mephiles_dive_attack_shot01", HitEffect = "ef_bo_mephiles_dive_hit01", HitSound = "bos_mephiles_bombpillar_bomb" } },
+				Shot = new() { Speed = 25, Life = 5, Turn = 60, Trail = "ef_bo_mephilesmini_energyball01", HitEffect = "ef_bo_mephiles_dive_hit01", HitSound = "bos_mephiles_bombpillar_bomb" } },
 			new( "attack_sword_start", "attack_sword" ) { To = 6, Main = 1, Bones = ["Hand_L", "Hand_R", "Cos_Weapon_L", "Cos_Weapon_R"], Reach = 1.2f, Attack = "zako_enemy_attack", Cue = "bos_mephiles_aurasowrd_omen", HitCue = "bos_mephiles_aurasowrd_attack" },
 		] ) { Damage = ["damage_spear", "guard_hit"], Dead = ["damage_blow_ground"], Warp = ("move_warp_start", "move_warp_end"), Voice = "bos_mephiles_guard_s", DeadEffect = "ef_bo_mephiles_explosion01", Sight = 60, Turning = 240 },
 
 		["mephilesdemon"] = new( "idle_loop", [
 			new( "attack_laser_start", "attack_laser_loop", "attack_laser_end" ) { From = 12, Main = 1, Loop = 2.5f, Bones = ["Eyeball"], Shots = 12, Pause = 0.18f, Cue = "bos_mephiles_golem_lazer_omen", HitCue = "bos_mephiles_golem_lazer_start",
-				Shot = new() { Attack = "mpl_demon_laser", Speed = 70, Life = 2, Radius = 0.8f, Trail = "ef_bo_mephiles_demon_shot01", HitEffect = "ef_bo_mephiles_demon_thump01" } },
+				Shot = new() { Attack = "mpl_demon_laser", Speed = 70, Life = 2, Radius = 0.8f, Trail = "ef_bo_mephiles_demon_laser01", TrailNose = Nose.X, HitEffect = "ef_bo_mephiles_demon_thump01" } },
 			new( "attack_thump" ) { To = 30, After = 0.8f, Bones = ["Hand_L", "Hand_R"], Reach = 5, Shock = 15, Attack = "mpl_demon_hand_thump", ShockEffect = "ef_bo_mephiles_demon_shockwave01", Cue = "bos_mephiles_golem_roar", HitCue = "bos_mephiles_golem_drum" },
 		] ) { Damage = ["damage_start", "damage_end"], Dead = ["dead"], Voice = "bos_mephiles_golem_arm_bounce", DeadEffect = "ef_bo_mephiles_demon_dead01", Sight = 150, Turning = 25 },
 
@@ -108,7 +129,10 @@ sealed record BossManner( string Idle, BossAct[] Acts )
 		] ) { Damage = ["damage01_core"], Dead = ["damage02_rush_start", "damage02_rush_loop"], Voice = "bos_blackdoom_damage_s", DeadEffect = "ef_bo_devildoom_damage01_exp01", Flies = true, Sight = 250, Turning = 30 },
 	};
 
-	public static BossManner Of( string name ) => all.GetValueOrDefault( name );
+	public static BossManner Of( string name ) => all.GetValueOrDefault( name ) ?? FrontiersManners.Of( name );
+
+	/// <summary>Effects it needs.</summary>
+	public static string[] Effects( string name ) => [.. Of( name ).Acts.SelectMany( a => new[] { a.ShockEffect, a.Shot?.Trail, a.Shot?.HitEffect } ).Append( Of( name ).DeadEffect ).Where( e => !string.IsNullOrEmpty( e ) ).Distinct()];
 
 	/// <summary>Models its shots need.</summary>
 	public static string[] Models( string name ) => [.. Of( name ).Acts.Select( a => a.Shot?.Model ).Where( m => m is not null )];
@@ -133,7 +157,7 @@ public sealed class Boss : HedgehogEnemy
 	protected override void OnStart()
 	{
 		base.OnStart();
-		if ( Senses.IsValid() ) (Senses.SightRange, Senses.FieldOfView, Senses.Enabled) = (Way.Sight * M, 360, true);
+		if ( Senses.IsValid() && Way.Sight > 0 ) (Senses.SightRange, Senses.FieldOfView, Senses.Enabled) = (Own( Way.SightAt, Way.Sight ) * M, Way.SightAt is null ? 360 : Senses.FieldOfView, true);
 	}
 
 	protected override IEnumerator Live()
@@ -151,7 +175,7 @@ public sealed class Boss : HedgehogEnemy
 			if ( choice.Count > 1 ) choice.Remove( last );
 			if ( choice.Count == 0 )
 			{
-				if ( Way.Walk > 0 ) yield return Approach();
+				if ( Way.WalkState is not null ) yield return Approach();
 				else if ( Way.Warp is not null ) yield return Warp();
 				continue;
 			}
@@ -164,13 +188,35 @@ public sealed class Boss : HedgehogEnemy
 	IEnumerator Approach()
 	{
 		Show( Way.WalkState );
-		for ( float t = 0; t < 2 && Target.IsValid() && TargetDistance > 2.5f; t += Time.Delta )
+		for ( float t = 0; t < 2 && Target.IsValid() && TargetDistance > 2.5f && !(Way.Strides && Way.Acts.Any( Reaches )); t += Time.Delta )
 		{
 			TurnTo( Mover.Towards( Target.WorldPosition ), Way.Turning );
-			Mover.Move( WorldRotation.Forward * Way.Walk * M );
+			Mover.Move( Way.Strides ? Step : WorldRotation.Forward * Way.Walk * M );
 			yield return null;
 		}
 	}
+
+	/// <summary>A number of its settings or else of its file; without either the one that is written here.</summary>
+	float Own( string name, float otherwise ) => name is null ? otherwise : P.Ending( name ) is { Length: > 0 } own ? P.Number( own ) : C( name, otherwise );
+
+	bool Reaches( BossAct act ) => MathF.Max( 0, TargetDistance - Size.x / M ) is var distance && distance >= act.From && distance <= act.To;
+
+	/// <summary>Where its clip takes it in this frame, units per second.</summary>
+	Vector3 Step => !Way.Strides ? 0 : Mover.Flies ? ClipSpeed : ClipSpeed.WithZ( 0 );
+
+	/// <summary>Goes along with its clip and turns to its enemy, until something happens.</summary>
+	IEnumerator Follow( float turn, Func<bool> until )
+	{
+		for ( float t = 0; t < 8 && !until(); t += Time.Delta )
+		{
+			if ( turn > 0 && Target.IsValid() ) TurnTo( TargetAt - WorldPosition, turn );
+			Mover.Move( Step );
+			yield return null;
+		}
+	}
+
+	/// <summary>A state that goes on until another one follows, whatever it is called.</summary>
+	bool Endless( string state ) => Way.Strides && Motion.Player?.Machine?.FindState( state )?.Loops == true;
 
 	IEnumerator Perform( int number )
 	{
@@ -178,8 +224,14 @@ public sealed class Boss : HedgehogEnemy
 		if ( act.Cue is not null ) Say( act.Cue );
 		for ( int i = 0; i < act.States.Length; i++ )
 		{
-			if ( i == act.Main ) yield return Main( act, number, act.States[i] );
-			else if ( act.States[i].Contains( "loop" ) || act.States[i].Contains( "idle" ) || act.States[i].Contains( "keep" ) ) { Show( act.States[i] ); yield return Stay( act.Loop, Way.Turning ); }
+			if ( i == act.Main )
+			{
+				yield return Main( act, number, act.States[i] );
+				// Only a part of the clip hurts; the rest is played out.
+				var state = act.States[i];
+				if ( act.Lasts < 6 ) yield return Follow( 0, () => Motion.Finished || Motion.State != state );
+			}
+			else if ( Endless( act.States[i] ) || act.States[i].Contains( "loop" ) || act.States[i].Contains( "idle" ) || act.States[i].Contains( "keep" ) ) { Show( act.States[i] ); yield return Stay( act.Loop, Way.Turning ); }
 			else yield return Stand( act.States[i], Way.Turning, 4 );
 		}
 		Show( Way.Idle );
@@ -189,8 +241,16 @@ public sealed class Boss : HedgehogEnemy
 	IEnumerator Main( BossAct act, int number, string state )
 	{
 		Motion.SetState( state, true );
-		bool loops = state.Contains( "loop" );
-		yield return Stay( act.After, Way.Turning );
+		bool loops = state.Contains( "loop" ) || Endless( state );
+		if ( act.Mark is null ) yield return Stay( act.After, Way.Turning );
+		else
+		{
+			Passed( act.Mark );
+			yield return Follow( Way.Turning, () => Passed( act.Mark ) || Motion.Finished );
+		}
+		// Who flies goes straight for where its enemy was.
+		var ahead = Mover.Flies && Target.IsValid() ? (TargetAt - WorldPosition).Normal : Vector3.Zero;
+		float rush = act.Rush > 0 ? Own( act.RushAt, act.Rush ) * M : 0;
 		if ( act.HitCue is not null ) Say( act.HitCue );
 		var hurt = new HashSet<GameObject>();
 		if ( act.Shock > 0 )
@@ -206,7 +266,7 @@ public sealed class Boss : HedgehogEnemy
 		}
 		int sent = 0;
 		TimeUntil next = 0;
-		for ( float t = 0; t < (loops ? act.Loop : 6) && (loops || !Motion.Finished && Motion.State == state || sent < Count( act )); t += Time.Delta )
+		for ( float t = 0; t < (loops ? act.Loop : act.Lasts) && (loops || !Motion.Finished && Motion.State == state || sent < Count( act )); t += Time.Delta )
 		{
 			if ( Target.IsValid() ) TurnTo( TargetAt - WorldPosition, Way.Turning * 0.5f );
 			if ( act.Shot is not null )
@@ -216,11 +276,12 @@ public sealed class Boss : HedgehogEnemy
 					next = act.Pause;
 					sent++;
 					var from = act.Bones.Select( b => Motion.Bone( b ).Position ).FirstOrDefault( WorldPosition );
-					Fire( number.ToString(), from, TargetAt - from, Target );
+					var aim = Rotation.LookAt( TargetAt - from ) * Rotation.FromPitch( MathX.Lerp( act.Low.First, act.Low.Last, (sent - 1f) / MathF.Max( 1, act.Shots - 1 ) ) );
+					Fire( number.ToString(), from, aim.Forward, Target );
 				}
 			}
 			else foreach ( var bone in act.Bones ) if ( Known( bone ) ) HitAround( Motion.Bone( bone ).Position, act.Reach * M, act.Attack, hurt );
-			Mover.Move( 0 );
+			Mover.Move( rush == 0 ? Step : (ahead.IsNearZeroLength ? WorldRotation.Forward : ahead) * rush );
 			yield return null;
 		}
 	}
@@ -228,7 +289,11 @@ public sealed class Boss : HedgehogEnemy
 	static int Count( BossAct act ) => act.Shot is null ? 0 : act.Shots;
 	bool Known( string bone ) => Renderer?.Model?.Bones.HasBone( bone ) == true;
 
-	private protected override ShotKind Shot( string name ) => int.TryParse( name, out int number ) && number < Way.Acts.Length ? Way.Acts[number].Shot : null;
+	private protected override ShotKind Shot( string name )
+	{
+		if ( !int.TryParse( name, out int number ) || number >= Way.Acts.Length || Way.Acts[number] is not { Shot: { } shot } act ) return null;
+		return act.SpeedAt is null && act.LifeAt is null ? shot : shot with { Speed = Own( act.SpeedAt, shot.Speed ), Life = Own( act.LifeAt, shot.Life ) };
+	}
 
 	/// <summary>Vanishes and comes back at another place around its enemy.</summary>
 	IEnumerator Warp()
@@ -267,13 +332,24 @@ public sealed class Boss : HedgehogEnemy
 	protected override IEnumerator Perish( DamageInfo hit )
 	{
 		Say( Way.Voice );
-		foreach ( var state in Way.Dead ) { if ( state.Contains( "loop" ) ) { Show( state ); yield return Wait( 1 ); } else yield return PlayOut( state, 3 ); }
+		foreach ( var state in Way.Dead )
+			if ( state.Contains( "loop" ) ) { Show( state ); yield return Wait( 1 ); }
+			else if ( Mover.Flies && Has( $"{state}_clash" ) )
+			{
+				// Shot out of the air: in this clip it drops, and there is another one for where it hits the ground.
+				Motion.SetState( state, true );
+				Mover.Flies = false;
+				Mover.Drop( 0 );
+				for ( float t = 0; t < 3 && !Mover.OnGround; t += Time.Delta ) { Mover.Move( 0 ); yield return null; }
+				yield return PlayOut( $"{state}_clash", 3 );
+			}
+			else yield return PlayOut( state, 3 );
 		// Explosions all over it, then it is gone.
 		float reach = MathF.Max( Size.x, Size.y / 2 );
-		for ( int i = 0; i < 6; i++ )
+		for ( int i = 0; i < Way.Blasts; i++ )
 		{
 			Burst( Way.DeadEffect, Middle + Vector3.Random * reach * 0.8f, WorldRotation );
-			Say( "enm_common_dead" );
+			Say( Way.DeadCue );
 			yield return Wait( 0.25f );
 		}
 		Gone();
@@ -281,5 +357,5 @@ public sealed class Boss : HedgehogEnemy
 	}
 
 	[Rpc.Broadcast]
-	void Gone() { if ( Renderer.IsValid() ) Renderer.Enabled = false; }
+	void Gone() { foreach ( var shown in Under.Prepend( Renderer ).ToArray() ) if ( shown.IsValid() ) shown.Enabled = false; }
 }

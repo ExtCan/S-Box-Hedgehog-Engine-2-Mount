@@ -15,6 +15,15 @@ public sealed class CameraShape
 	/// <summary>False for a tube round a path that isn't there.</summary>
 	public bool IsValid => shape != "SHAPE_PATH" || path is not null;
 
+	/// <summary>How much space it takes up, cubic metres.</summary>
+	public float Room => shape switch
+	{
+		"SHAPE_PATH" => size.X * size.Y * (to - from),
+		"SHAPE_SPHERE" => 4.19f * size.X * size.X * size.X,
+		"SHAPE_CYLINDER" or "SHAPE_CAPSULE" => MathF.PI * size.X * size.X * size.Y,
+		_ => size.X * size.Y * size.Z,
+	};
+
 	public CameraShape( CameraObject source, CameraScene scene, string at = "volume." )
 	{
 		var f = source.Fields;

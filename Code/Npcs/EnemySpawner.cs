@@ -21,7 +21,7 @@ public sealed class EnemySpawner : StageGimmick
 	/// </summary>
 	public static EnemySpawner Attach( StageObject info, float? range = null, float? slack = null )
 	{
-		if ( NpcCatalogue.Of( info.Class, info.Values ) is not { } kind ) return null;
+		if ( NpcCatalogue.Of( info.Game, info.Class, info.Values ) is not { } kind ) return null;
 		var spawner = info.GameObject.AddComponent<EnemySpawner>();
 		spawner.Kind = kind.Name;
 		spawner.Range = range ?? 100;
@@ -31,6 +31,8 @@ public sealed class EnemySpawner : StageGimmick
 
 	bool loading, called, beaten;
 	float backAt;
+	/// <summary>The clean-ups it knows of.</summary>
+	int cleaned;
 
 	/// <summary>Metres at which it appears, and how much further away it is taken out again.</summary>
 	[Property] public float Range { get; set; } = 100;
@@ -50,9 +52,16 @@ public sealed class EnemySpawner : StageGimmick
 	}
 
 	/// <summary>One look at the players. Host only.</summary>
-	internal void Look( List<Vector3> players )
+	internal void Look( List<Vector3> players, int cleanUps )
 	{
 		if ( loading || !Active ) return;
+		// After a clean-up its enemy comes again, whether it was beaten before or only taken away with the rest.
+		if ( cleaned != cleanUps )
+		{
+			cleaned = cleanUps;
+			if ( !Living.IsValid() ) Living = null;
+			(beaten, IsOn) = (false, false);
+		}
 		// Still remembered but gone: somebody else removed it, as with a remover tool. That counts as beaten.
 		if ( Living is not null && !Living.IsValid() ) Beaten();
 		if ( beaten )
@@ -78,7 +87,7 @@ public sealed class EnemySpawner : StageGimmick
 		loading = true;
 		try
 		{
-			var made = await NpcFiles.Spawn( NpcFiles.Mount, Scene, Kind, WorldTransform.WithScale( 1 ), GetComponent<StageObject>().Parameters, npc =>
+			var made = await NpcFiles.Spawn( NpcFiles.MountOf( NpcCatalogue.Find( Kind ) ), Scene, Kind, WorldTransform.WithScale( 1 ), GetComponent<StageObject>().Parameters, npc =>
 			{
 				if ( npc is HedgehogEnemy enemy ) enemy.Marker = this;
 				// A saved game keeps the place only, which makes its enemy anew.
@@ -88,6 +97,7 @@ public sealed class EnemySpawner : StageGimmick
 			if ( !this.IsValid() || !Active ) { if ( made.IsValid() ) made.GameObject.Destroy(); return; }
 			if ( made is null ) { (beaten, backAt) = (true, float.MaxValue); return; }
 			Living = made;
+			EnemySpawnSystem.Get( Scene ).Appeared();
 			Wake();
 		}
 		catch ( Exception e )
@@ -150,25 +160,40 @@ public sealed class EnemySpawnSystem : GameObjectSystem<EnemySpawnSystem>
 
 	readonly List<EnemySpawner> places = new();
 	readonly List<Vector3> players = new();
-	int next;
+	int next, cleanUps;
 	float due;
+
+	/// <summary>
+	/// The sandbox's clean-up takes away everything that came after the map, and tells only its own game about it. This empty
+	/// object goes with the rest, which is how a stage notices.
+	/// </summary>
+	GameObject loose;
 
 	public EnemySpawnSystem( Scene scene ) : base( scene ) => Listen( Stage.StartFixedUpdate, 5, Step, "Stage enemies" );
 
 	internal void Add( EnemySpawner place ) => places.Add( place );
 	internal void Remove( EnemySpawner place ) => places.Remove( place );
 
+	/// <summary>An enemy is there. The empty object has to be newer than every one of them, or it might stay when they go.</summary>
+	internal void Appeared()
+	{
+		if ( loose.IsValid() ) loose.Destroy();
+		else if ( loose is not null ) cleanUps++;
+		loose = new GameObject( Scene, true, "Stage enemies" ) { Flags = GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked };
+	}
+
 	void Step()
 	{
 		if ( places.Count == 0 || Scene.IsEditor || !Networking.IsHost ) return;
 		due = MathF.Min( due + places.Count * Time.Delta / Round, places.Count );
 		if ( due < 1 ) return;
+		if ( loose is not null && !loose.IsValid() ) (loose, cleanUps) = (null, cleanUps + 1);
 		players.Clear();
 		foreach ( var player in Scene.GetAllComponents<PlayerController>() ) players.Add( player.WorldPosition );
 		for ( ; due >= 1 && places.Count > 0; due-- )
 		{
 			next = (next + 1) % places.Count;
-			places[next].Look( players );
+			places[next].Look( players, cleanUps );
 		}
 	}
 }

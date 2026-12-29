@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace HedgehogEngine2;
 
@@ -42,6 +43,21 @@ public sealed class HazardGimmick : StageGimmick
 [Title( "Spikes" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "dangerous" )]
 public sealed class SpikesGimmick : StageGimmick
 {
+	[Property, JsonIgnore, ClientEditable, Title( "Go In and Out" )]
+	public bool Moves
+	{
+		get => P.Is( "type", "TYPE_MOVE" );
+		set
+		{
+			Change( "type", value ? "TYPE_MOVE" : "TYPE_APPEAR" );
+			raised = true;
+		}
+	}
+	[Property, JsonIgnore, ClientEditable, Title( "Out For (s)" ), Range( 0.1f, 30 ), Step( 0.1f ), ShowIf( nameof( Moves ), true )]
+	public float OutTime { get => P.Number( "onTime" ); set => Change( "onTime", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "In For (s)" ), Range( 0.1f, 30 ), Step( 0.1f ), ShowIf( nameof( Moves ), true )]
+	public float InTime { get => P.Number( "offTime" ); set => Change( "offTime", value ); }
+
 	// How deep they sink and how long that takes, from the game's code.
 	const float Depth = 0.9f, MoveTime = 0.1f;
 
@@ -88,8 +104,17 @@ public sealed class SpikesGimmick : StageGimmick
 [Title( "Laser Field" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "flash_on" )]
 public sealed class LaserGimmick : StageGimmick
 {
+	[Property, JsonIgnore, ClientEditable, Title( "Goes On and Off" )]
+	public bool Cycles { get => P.Is( "actionType", "ACT_LOOP" ); set => Change( "actionType", value ? "ACT_LOOP" : "ACT_KEEP" ); }
+	[Property, JsonIgnore, ClientEditable, Title( "On For (s)" ), Range( 0.1f, 30 ), Step( 0.1f ), ShowIf( nameof( Cycles ), true )]
+	public float OnTime { get => P.Number( "activeTime" ); set => Change( "activeTime", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Off For (s)" ), Range( 0, 30 ), Step( 0.1f ), ShowIf( nameof( Cycles ), true )]
+	public float OffTime { get => P.Number( "waitTime" ); set => Change( "waitTime", value ); }
+
 	bool on = true, signalled;
 	float since;
+	/// <summary>The beam where it is an effect and no part of the model, as in Sonic Frontiers.</summary>
+	HedgehogEffect ray;
 
 	protected override void Begin()
 	{
@@ -106,6 +131,14 @@ public sealed class LaserGimmick : StageGimmick
 
 	bool stopped;
 
+	protected override void OnDisabled()
+	{
+		base.OnDisabled();
+		// An effect switched off with its object would start again with it, also one that was fading out.
+		foreach ( var effect in GetComponentsInChildren<HedgehogEffect>( true ).ToArray() ) effect.GameObject.Destroy();
+		ray = null;
+	}
+
 	protected override void OnFixedUpdate()
 	{
 		float wait = P.Number( "waitTime" ), active = P.Number( "activeTime" ), t = Time.Now - since + P.Number( "phase" );
@@ -120,6 +153,14 @@ public sealed class LaserGimmick : StageGimmick
 			on = wanted;
 			foreach ( var beam in GameObject.Children.Where( c => c.Name == "Laser" ) ) beam.Enabled = on;
 		}
+		// Its file has it one metre long.
+		if ( on && ray is null && !Application.IsHeadless && Mount is { Game: He2Game.Frontiers } mount )
+			ray = He2Effects.PlayOn( GameObject, mount, null, "ef_ob_laserfence_laser01", global::Transform.Zero.WithScale( new Vector3( 1, 1, P.Number( "laserLength" ) ) ) );
+		else if ( !on && ray is not null )
+		{
+			if ( ray.IsValid() ) ray.Stop();
+			ray = null;
+		}
 		if ( !on ) return;
 		foreach ( var who in Inside.ToArray() )
 			if ( who.Damage( GameObject ) ) StageSounds.Play( GameObject, "obj_laserfence_hit" );
@@ -130,6 +171,19 @@ public sealed class LaserGimmick : StageGimmick
 [Title( "Spiked Ball Motion" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "sync" )]
 public sealed class BallMotionGimmick : StageGimmick
 {
+	/// <summary>Balls around a middle; the others swing or roll by themselves.</summary>
+	[Property, Hide, JsonIgnore] public bool Circles => P.Has( "angularVelocity" );
+	[Property, Hide, JsonIgnore] public bool Swings => !Circles && P.Is( "type", "TYPE_MOVE" );
+
+	[Property, JsonIgnore, ClientEditable, Title( "Turning (degrees/s)" ), Range( 0, 720 ), Step( 10 ), ShowIf( nameof( Circles ), true )]
+	public float TurnSpeed { get => P.Number( "angularVelocity" ); set => Change( "angularVelocity", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Turns Left" ), ShowIf( nameof( Circles ), true )]
+	public bool TurnsLeft { get => P.Is( "rotateType", "TYPE_LEFT" ); set => Change( "rotateType", value ? "TYPE_LEFT" : "TYPE_RIGHT" ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Time to Swing (s)" ), Range( 0.2f, 20 ), Step( 0.1f ), ShowIf( nameof( Swings ), true )]
+	public float SwingTime { get => P.Number( "moveParam.time" ); set => Change( "moveParam.time", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Swings To Each Side (m)" ), Range( 0, 20 ), Step( 0.5f ), ShowIf( nameof( Swings ), true )]
+	public float SwingWay { get => P.Number( "moveParam.distance" ); set => Change( "moveParam.distance", value ); }
+
 	Vector3 home;
 	Rotation homeTurn;
 	bool started;

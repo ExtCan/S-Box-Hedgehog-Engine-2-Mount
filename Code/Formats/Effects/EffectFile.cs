@@ -6,14 +6,14 @@ using System.IO;
 using System.Linq;
 
 /// <summary>
-/// A particle effect of Hedgehog Engine 2 (.cemt, version 0x120000). A file is one fixed block describing one emitter and
-/// its one kind of particle, followed by the curves it uses and by named parameters. Pointers are offsets from the start of
-/// the file, 0 for none. Bigger effects are trees: a particle starts other files by name.
+/// A particle effect of Hedgehog Engine 2 (.cemt, version 0x120000, or 0x100000 in Sonic Frontiers). A file is one fixed block
+/// describing one emitter and its one kind of particle, followed by the curves it uses and by named parameters. Pointers are
+/// offsets from the start of the file, 0 for none. Bigger effects are trees: a particle starts other files by name.
 /// </summary>
 public sealed class EffectFile
 {
-	const int FixedSize = 0x3670;
-	const uint SupportedVersion = 0x120000;
+	const int FixedSize = 0x3670, OlderFixedSize = 0x3648;
+	const uint SupportedVersion = 0x120000, OlderVersion = 0x100000;
 	const int Emitter = 0x90, Particle = 0x278, ColorSize = 0xA98, TextureSize = 0x130, ChildSize = 0xA8, FieldSize = 0x24;
 
 	public string Name;
@@ -26,23 +26,45 @@ public sealed class EffectFile
 	readonly Dictionary<int, EffectCurve> _curves = new();
 	DataReader _data;
 	int _poolEnd;
+	/// <summary>How far what pointers lead to has moved.</summary>
+	int _moved;
 
 	public static EffectFile Read( byte[] bytes )
 	{
-		if ( bytes.Length < FixedSize || bytes[0] != 'C' || bytes[1] != 'M' || bytes[2] != 'T' )
+		if ( bytes.Length < OlderFixedSize || bytes[0] != 'C' || bytes[1] != 'M' || bytes[2] != 'T' )
 			throw new InvalidDataException( "not a .cemt effect" );
 
 		var file = new EffectFile { _data = new DataReader( bytes ) };
+		file.Version = file._data.U32( 4 );
+		if ( file.Version == OlderVersion )
+		{
+			file._data = new DataReader( WithNewerFields( bytes ) );
+			file._moved = FixedSize - OlderFixedSize;
+		}
 		file.ReadAll();
 		file._data = null;
 		return file;
 	}
 
+	/// <summary>
+	/// The older version lacks the field at 0x20C, the extra curves at 0x1858 and 8 bytes at 0x2D88. Empty ones in their places put
+	/// everything else where the newer version has it.
+	/// </summary>
+	static byte[] WithNewerFields( byte[] older )
+	{
+		var bytes = new byte[older.Length + FixedSize - OlderFixedSize];
+		Array.Copy( older, bytes, 0x20C );
+		Array.Copy( older, 0x20C, bytes, 0x210, 0x68 ); // 4 bytes of padding follow
+		Array.Copy( older, 0x278, bytes, 0x278, 0x15E0 );
+		Array.Copy( older, 0x1858, bytes, 0x1878, 0x1510 );
+		Array.Copy( older, 0x2D68, bytes, 0x2D90, older.Length - 0x2D68 );
+		return bytes;
+	}
+
 	void ReadAll()
 	{
 		var d = _data;
-		Version = d.U32( 4 );
-		if ( Version != SupportedVersion ) throw new NotSupportedException( $"effect version 0x{Version:X}" );
+		if ( Version is not (SupportedVersion or OlderVersion) ) throw new NotSupportedException( $"effect version 0x{Version:X}" );
 		Name = d.FixedString( 8, 128 );
 		if ( d.U32( 0x8C ) != 1 ) throw new InvalidDataException( $"{d.U32( 0x8C )} emitters in one effect" );
 		long end = FixedSize + (long)d.U32( 0x88 );
@@ -222,6 +244,7 @@ public sealed class EffectFile
 	int Pointer( int at )
 	{
 		ulong value = _data.U64( at );
+		if ( value != 0 ) value += (ulong)_moved;
 		if ( value >= (ulong)_data.Length ) throw new InvalidDataException( $"pointer 0x{value:X} outside the effect" );
 		return (int)value;
 	}
@@ -249,6 +272,9 @@ public sealed class EffectFile
 	{
 		var d = _data;
 		int count = at < FixedSize || at + 4 > _poolEnd ? -1 : d.I16( at + 2 );
+		// One effect of Sonic Frontiers is cut off in the middle of its last track: the keys before that are good
+		int whole = (_poolEnd - at - 4) / 20;
+		if ( count > whole && whole > 0 ) count = whole;
 		if ( count < 0 || at + 4 + 20L * count > _poolEnd ) throw new InvalidDataException( $"curve track 0x{at:X} outside the curve block" );
 
 		var keys = new CurveKey[count];

@@ -15,7 +15,7 @@ public interface ICameraWorld
 }
 
 /// <summary>How a player gets about, which picks the camera's settings.</summary>
-public enum CameraMode { ForwardView, SideView, Boss, WhiteSpace }
+public enum CameraMode { ForwardView, SideView, Boss, WhiteSpace, CyberSpace }
 
 /// <summary>What a player is doing, as far as the camera behind them cares.</summary>
 public enum CameraState { Normal, Dash, LockOn, Wall, Loop, Battle, Surf }

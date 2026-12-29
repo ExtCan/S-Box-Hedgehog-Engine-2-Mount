@@ -25,6 +25,9 @@ sealed record CharacterManner
 
 	/// <summary>A clip with a speaking mouth, for who has a voice but no state that moves the lips to it.</summary>
 	public string Mouth { get; init; } = "";
+
+	/// <summary>A thing rather than somebody: it turns to nobody.</summary>
+	public bool Still { get; init; }
 }
 
 /// <summary>
@@ -150,6 +153,9 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		gestures = Called( Manner.Gestures );
 		gestures.RemoveAll( g => g.EndsWith( "_loop" ) || g.EndsWith( "_end" ) );
 		faces = Called( "face_" );
+		// Those of Sonic Frontiers have each gesture once more for the upper body alone.
+		acts.RemoveAll( a => a.EndsWith( "_upper" ) || a.EndsWith( "_loop" ) || a.EndsWith( "_end" ) );
+		gestures.RemoveAll( g => g.EndsWith( "_upper" ) );
 	}
 
 	bool Can( string name ) => !string.IsNullOrEmpty( name ) && (Has( name ) || Motion.HasClip( name ));
@@ -207,7 +213,7 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 			if ( partner.IsValid() ) yield return Talk();
 			Go( Idle );
 			if ( !Watched.IsValid() || MathF.Abs( Off( Watched ) ) < HeadOnly ) aside = 0;
-			if ( aside > 0.4f ) yield return TurnRound( Watched );
+			if ( aside > 0.4f && !Manner.Still ) yield return TurnRound( Watched );
 			else if ( nextAct && acts.Count > 0 && !Watched.IsValid() )
 			{
 				nextAct = Game.Random.Float( ActFrom, ActTo );
@@ -217,7 +223,7 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		}
 	}
 
-	bool Turning => Motion.State is "turn" or "walk_loop";
+	bool Turning => Motion.State is "turn" or "walk_loop" or "turn90_l" or "turn90_r" or "turn180" or "turn180_l" or "turn180_r";
 
 	/// <summary>Degrees it would have to turn to face someone, to its left when above zero.</summary>
 	float Off( GameObject who ) => TurnTo( who.WorldPosition - WorldPosition, 0 );
@@ -248,6 +254,28 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 				Network.ClearInterpolation();
 				Motion.SetState( Idle, false, 0 );
 			}
+			yield break;
+		}
+
+		// Those of Sonic Frontiers have a clip for a quarter and one for half a turn: as much of it as is needed.
+		string side = off > 0 ? "_l" : "_r";
+		var clip = MathF.Abs( off ) < 135 && Has( "turn90" + side ) ? "turn90" + side : Has( "turn180" + side ) ? "turn180" + side : "turn180";
+		if ( Has( clip ) )
+		{
+			float part = off / (clip.StartsWith( "turn90" ) ? 90 : 180);
+			Motion.SetState( clip, true, Blend );
+			yield return null;
+			for ( float t = 0; t < 8 && Motion.State == clip && !Motion.Finished; t += Time.Delta )
+			{
+				WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() + MathF.Abs( Motion.RootMotion.Rotation.Yaw() ) * part );
+				yield return null;
+			}
+			yield break;
+		}
+		if ( !Motion.HasClip( "walk_loop" ) )
+		{
+			// No clip for it at all: it just turns.
+			for ( float t = 0; t < 3 && to.IsValid() && MathF.Abs( TurnTo( to.WorldPosition - WorldPosition, WalkTurn ) ) > 4; t += Time.Delta ) yield return null;
 			yield break;
 		}
 
@@ -376,7 +404,7 @@ public sealed class FriendlyCharacter : HedgehogNpc, Component.IPressable
 		var said = Lines();
 		var (start, loop, end) = Manner.Speech;
 		bool going = false;
-		if ( MathF.Abs( Off( partner ) ) > 20 ) yield return TurnRound( partner );
+		if ( MathF.Abs( Off( partner ) ) > 20 && !Manner.Still ) yield return TurnRound( partner );
 
 		for ( int i = 0; i < 2 && partner.IsValid() && partner.WorldPosition.Distance( WorldPosition ) < (TalkReach + 2) * M; i++ )
 		{

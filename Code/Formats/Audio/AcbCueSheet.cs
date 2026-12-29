@@ -37,6 +37,9 @@ public sealed class AcbCueSheet
 	public uint Version { get; }
 	public string VersionString { get; }
 
+	/// <summary>Number of the first AISAC control: sheets before version 1.39 count them from 1000, and command 75 leaves that out.</summary>
+	public int FirstControl => Version < 0x01390000 ? 1000 : 0;
+
 	/// <summary>Header.AcbVolume: a factor for every cue of the sheet (0.24 on Shadow's sheet, 1 elsewhere).</summary>
 	public float Volume { get; }
 
@@ -46,7 +49,7 @@ public sealed class AcbCueSheet
 	/// <summary>Header.NumCueLimit: 1 on the gameplay voice sheets = one cue of the sheet at a time (unverified); 0 = no limit.</summary>
 	public int NumCueLimit { get; }
 
-	/// <summary>Voice language from a <c>vo_*_&lt;xx&gt;</c> file name (<c>en</c>, <c>ja</c>...), else null.</summary>
+	/// <summary>Voice language from a <c>vo_*_&lt;xx&gt;</c> or <c>voice_*_&lt;xx&gt;</c> file name (<c>en</c>, <c>ja</c>...), else null.</summary>
 	public string Language { get; }
 
 	/// <summary>A <c>_adlib_</c> voice sheet (Japanese ad-lib takes).</summary>
@@ -58,6 +61,7 @@ public sealed class AcbCueSheet
 	public CriUtfTable Header { get; }
 	public IReadOnlyList<AcbCue> Cues => cues;
 	public IReadOnlyList<AcbSequence> Sequences => sequences;
+	public IReadOnlyList<AcbBlockSequence> BlockSequences => blockSequences;
 	public IReadOnlyList<AcbTrack> Tracks => tracks;
 	public IReadOnlyList<AcbSynth> Synths => synths;
 	public IReadOnlyList<AcbWaveform> Waveforms => waveforms;
@@ -87,6 +91,7 @@ public sealed class AcbCueSheet
 	readonly List<string> warnings = new();
 	readonly AcbCue[] cues;
 	readonly AcbSequence[] sequences;
+	readonly AcbBlockSequence[] blockSequences;
 	readonly AcbTrack[] tracks;
 	readonly AcbSynth[] synths;
 	readonly AcbWaveform[] waveforms;
@@ -98,7 +103,7 @@ public sealed class AcbCueSheet
 	readonly AcbStreamAwb[] streamAwbs;
 	readonly Dictionary<string, AcbCue> cuesByName = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<uint, AcbCue> cuesById = new();
-	readonly Dictionary<int, CuePlan> plans = new();
+	readonly Dictionary<(int Cue, int Block), CuePlan> plans = new();
 
 	/// <summary>Reads a sheet from the game files: the tables only (the embedded wave bank stays on disk), plus the external .awb tables of contents.</summary>
 	public static AcbCueSheet Open( IGameFiles files, string path )
@@ -208,7 +213,8 @@ public sealed class AcbCueSheet
 		waveforms = ReadWaveforms();
 		synths = ReadSynths( globalNames );
 		tracks = ReadTracks( globalNames );
-		sequences = ReadSequences( globalNames, stopActions );
+		sequences = ReadSequences( globalNames, stopActions, ReadActionTracks() );
+		blockSequences = ReadBlockSequences( globalNames );
 		cues = ReadCues();
 		streamAwbs = ReadStreamAwbs( blobs );
 	}
@@ -219,11 +225,11 @@ public sealed class AcbCueSheet
 	/// <summary>("en", false) for vo_miller_act_en, ("ja", true) for vo_miller_act_adlib_ja, (null, false) for non-voice sheets.</summary>
 	public static (string Language, bool Adlib) LanguageOf( string fileName )
 	{
-		if ( !fileName.StartsWith( "vo_", StringComparison.OrdinalIgnoreCase ) ) return (null, false);
-		int us = fileName.LastIndexOf( '_' );
-		string last = fileName[(us + 1)..];
-		if ( last.Length != 2 || !char.IsLetter( last[0] ) || !char.IsLetter( last[1] ) ) return (null, false);
-		return (last.ToLowerInvariant(), fileName.Contains( "_adlib_", StringComparison.OrdinalIgnoreCase ));
+		if ( !fileName.StartsWith( "vo_", StringComparison.OrdinalIgnoreCase ) && !fileName.StartsWith( "voice_", StringComparison.OrdinalIgnoreCase ) ) return (null, false);
+		string last = fileName[(fileName.LastIndexOf( '_' ) + 1)..].ToLowerInvariant();
+		// The voices both games come with; two other letters name a speaker (the Koco of voice_rangers_ck)
+		if ( last is not ("de" or "en" or "es" or "fr" or "it" or "ja") ) return (null, false);
+		return (last, fileName.Contains( "_adlib_", StringComparison.OrdinalIgnoreCase ));
 	}
 
 	// ---------------------------------------------------------------------------------------------------- table readers
@@ -302,6 +308,42 @@ public sealed class AcbCueSheet
 				TargetScope = (int)t.GetInt( r, "TargetScope", t.GetInt( r, "Scope" ) ),
 				TargetTrackNo = (int)t.GetInt( r, "TargetTrackNo", 0xFFFF ),
 			};
+		return list;
+	}
+
+	/// <summary>
+	/// The actions of every ActionTrackTable row. Unlike a normal track's, its list of events is the one CommandIndex
+	/// names; the waits between them say when each action runs.
+	/// </summary>
+	AcbAction[][] ReadActionTracks()
+	{
+		var t = Table( "ActionTrackTable" );
+		var events = CommandTable( "TrackEventTable" );
+		var list = new AcbAction[t?.RowCount ?? 0][];
+		for ( int r = 0; r < list.Length; r++ )
+		{
+			var actions = new List<AcbAction>();
+			int time = 0;
+			foreach ( var e in CommandsAt( events, t.GetInt( r, "CommandIndex", 0xFFFF ) ) )
+			{
+				if ( e.Code == AcbCommandCode.Wait ) time += (int)Math.Min( e.U32(), int.MaxValue / 4 );
+				if ( e.Code is < AcbAction.Start or > AcbAction.Fade ) continue;
+				actions.Add( new AcbAction
+				{
+					ActionType = e.Code,
+					AtMs = time,
+					FadeMs = e.Code == AcbAction.Fade ? e.U16() : 0,
+					Level = e.Code == AcbAction.Fade ? e.U16( 2 ) / 100f : 1,
+					TargetType = (int)t.GetInt( r, "TargetType" ),
+					TargetName = t.GetString( r, "TargetName", "" ),
+					TargetId = (uint)t.GetInt( r, "TargetId", 0xFFFFFFFF ),
+					TargetAcbName = t.GetString( r, "TargetAcbName", "" ),
+					TargetScope = (int)t.GetInt( r, "Scope" ),
+					TargetTrackNo = (int)t.GetInt( r, "TargetTrackNo", 0xFFFF ),
+				} );
+			}
+			list[r] = actions.ToArray();
+		}
 		return list;
 	}
 
@@ -394,32 +436,83 @@ public sealed class AcbCueSheet
 		return list;
 	}
 
-	AcbSequence[] ReadSequences( string[] globalNames, AcbAction[] stopActions )
+	AcbSequence[] ReadSequences( string[] globalNames, AcbAction[] stopActions, AcbAction[][] actionTracks )
 	{
 		var t = Table( "SequenceTable" );
 		var commands = CommandTable( "SeqCommandTable" );
 		var list = new AcbSequence[t?.RowCount ?? 0];
 		for ( int r = 0; r < list.Length; r++ )
 		{
-			var trackIndex = t.GetU16List( r, "TrackIndex" );
-			int n = (int)Math.Min( t.GetInt( r, "NumTracks", trackIndex.Length ), trackIndex.Length );
-			var trackList = new int[n];
-			Array.Copy( trackIndex, trackList, n );
-			var actions = new List<AcbAction>();
+			var atStop = new List<AcbAction>();
 			long first = t.GetInt( r, "StopActionStartIndex", 0xFFFF ), count = t.GetInt( r, "NumStopAction" );
 			for ( long i = 0; i < count && first != 0xFFFF && first + i < stopActions.Length; i++ )
-				actions.Add( stopActions[first + i] );
+				atStop.Add( stopActions[first + i] );
+			var actions = new List<AcbAction>();
+			first = t.GetInt( r, "ActionTrackStartIndex", 0xFFFF );
+			count = t.GetInt( r, "NumActionTracks" );
+			for ( long i = 0; i < count && first != 0xFFFF && first + i < actionTracks.Length; i++ )
+				actions.AddRange( actionTracks[first + i] );
 			list[r] = new AcbSequence
 			{
 				Index = r,
 				Type = (AcbSequenceType)t.GetInt( r, "Type" ),
-				Tracks = trackList,
+				Tracks = TrackList( t, r ),
 				Weights = t.GetU16List( r, "TrackValues" ),
 				Parameters = ParametersAt( commands, t.GetInt( r, "CommandIndex", 0xFFFF ) ),
 				LocalAisacs = t.GetU16List( r, "LocalAisacs" ),
 				GlobalAisacs = Slice( globalNames, t.GetInt( r, "GlobalAisacStartIndex", 0xFFFF ), t.GetInt( r, "GlobalAisacNumRefs" ) ),
-				StopActions = actions,
+				StopActions = atStop,
+				Actions = actions,
 				PlaybackRatio = (int)t.GetInt( r, "PlaybackRatio", 100 ),
+			};
+		}
+		return list;
+	}
+
+	/// <summary>The first NumTracks entries of a row's TrackIndex.</summary>
+	static int[] TrackList( CriUtfTable t, int row )
+	{
+		var all = t.GetU16List( row, "TrackIndex" );
+		var list = new int[(int)Math.Min( t.GetInt( row, "NumTracks", all.Length ), all.Length )];
+		Array.Copy( all, list, list.Length );
+		return list;
+	}
+
+	AcbBlockSequence[] ReadBlockSequences( string[] globalNames )
+	{
+		var t = Table( "BlockSequenceTable" );
+		var b = Table( "BlockTable" );
+		var commands = CommandTable( "SeqCommandTable" );
+		var list = new AcbBlockSequence[t?.RowCount ?? 0];
+		for ( int r = 0; r < list.Length; r++ )
+		{
+			var blocks = new List<AcbBlock>();
+			foreach ( int row in t.GetU16List( r, "BlockIndex" ) )
+			{
+				if ( b == null || row >= b.RowCount || blocks.Count >= t.GetInt( r, "NumBlocks" ) ) break;
+				long name = b.GetInt( row, "Name", 0xFFFF ), divisions = b.GetInt( row, "TransitionTimingValue", 0xFFFF ), repeats = b.GetInt( row, "NumLoops" );
+				var targets = b.GetU16List( row, "DestinationBlocks" );
+				blocks.Add( new AcbBlock
+				{
+					Index = row,
+					Name = name < strings.Length ? strings[name] : null,
+					LengthMs = b.GetInt( row, "Length" ) + b.GetInt( row, "LengthUs" ) / 1000.0,
+					End = (AcbBlockEnd)b.GetInt( row, "PlaybackType" ),
+					Repeats = repeats == 0xFFFF ? -1 : (int)repeats,
+					Target = targets.Length > 0 ? targets[0] : -1,
+					Divisions = b.GetInt( row, "TransitionTiming" ) == 1 && divisions != 0xFFFF ? (int)divisions : 0,
+					Tracks = TrackList( b, row ),
+					LocalAisacs = b.GetU16List( row, "Aisacs" ),
+				} );
+			}
+			list[r] = new AcbBlockSequence
+			{
+				Index = r,
+				Tracks = TrackList( t, r ),
+				Blocks = blocks,
+				Parameters = ParametersAt( commands, t.GetInt( r, "CommandIndex", 0xFFFF ) ),
+				LocalAisacs = t.GetU16List( r, "LocalAisacs" ),
+				GlobalAisacs = Slice( globalNames, t.GetInt( r, "GlobalAisacStartIndex", 0xFFFF ), t.GetInt( r, "GlobalAisacNumRefs" ) ),
 			};
 		}
 		return list;
@@ -548,7 +641,7 @@ public sealed class AcbCueSheet
 
 	/// <summary>
 	/// Reads and decodes a waveform to 16-bit PCM (see <see cref="HcaDecoder.Decode"/>). <paramref name="key"/> is the
-	/// game's HCA key (0 for SxSG); the bank's subkey is applied. <paramref name="stopAtLoopEnd"/> drops the tail after a
+	/// game's HCA key (0 for both games); the bank's subkey is applied. <paramref name="stopAtLoopEnd"/> drops the tail after a
 	/// loop's end, which CRI never plays.
 	/// </summary>
 	public HcaAudio DecodeWaveform( int waveform, ulong key = 0, bool stopAtLoopEnd = false )
@@ -558,19 +651,22 @@ public sealed class AcbCueSheet
 		return HcaDecoder.Decode( ReadWaveform( waveform ), key, SubkeyOf( waveform ), stopAtLoopEnd );
 	}
 
-	/// <summary>The playback plan of a cue of this sheet (built once, then cached).</summary>
-	public CuePlan GetPlan( AcbCue cue )
+	/// <summary>
+	/// The playback plan of a cue of this sheet (built once, then cached). Music made of blocks can start at a later one:
+	/// <paramref name="block"/> counts within <see cref="CuePlan.Blocks"/>.
+	/// </summary>
+	public CuePlan GetPlan( AcbCue cue, int block = 0 )
 	{
 		if ( cue == null ) return null;
 		lock ( plans )
 		{
-			if ( plans.TryGetValue( cue.Index, out var cached ) ) return cached;
+			if ( plans.TryGetValue( (cue.Index, block), out var cached ) ) return cached;
 		}
-		var plan = CuePlan.Build( this, cue );
+		var plan = CuePlan.Build( this, cue, block );
 		lock ( plans )
 		{
-			if ( plans.TryGetValue( cue.Index, out var cached ) ) return cached;
-			plans[cue.Index] = plan;
+			if ( plans.TryGetValue( (cue.Index, block), out var cached ) ) return cached;
+			plans[(cue.Index, block)] = plan;
 		}
 		return plan;
 	}

@@ -747,7 +747,7 @@ public sealed class HcaDecoderState
 /// from a continuous decode (same spectrum, different noise; vgmstream's HCA seeks do the same). One reader per voice;
 /// not thread-safe.
 /// </summary>
-public sealed class HcaPcmReader
+public sealed class HcaPcmReader : IPcmReader
 {
 	/// <summary>Forward seeks up to this many frames decode every frame in between, staying bit-exact.</summary>
 	public const int ExactSkipFrames = 32;

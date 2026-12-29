@@ -6,19 +6,21 @@ namespace HedgehogEngine2;
 // What objects of a stage do to him.
 public sealed partial class PlayableCharacter : IStageActor
 {
-	Vector3 IStageActor.Velocity => Speed;
+	/// <summary>As it is at this moment: what he met just before this in the same step may have thrown him.</summary>
+	Vector3 IStageActor.Velocity => motion is null ? Speed : MotionSpace.Units( motion.Velocity );
 	bool IStageActor.Riding => State is MoveState.Grind or MoveState.Ride or MoveState.RailHop;
+	StagePath IStageActor.Rail => State == MoveState.Grind ? (motion.RidingPath as RidePath)?.Path : null;
 
 	/// <summary>Objects may belong to another machine than the player: whatever they do is done where he moves.</summary>
 	void IStageActor.Launch( StageLaunch launch )
 	{
-		if ( IsProxy ) LaunchOwner( launch.Velocity, launch.From ?? default, launch.From.HasValue, launch.NoControl, launch.KeepDistance, launch.KeepTime, launch.Grounded );
+		if ( IsProxy ) LaunchOwner( launch.Velocity, launch.From ?? default, launch.From.HasValue, launch.NoControl, launch.KeepDistance, launch.KeepTime, launch.Grounded, launch.Route );
 		else Throw( launch );
 	}
 
 	[Rpc.Owner]
-	void LaunchOwner( Vector3 velocity, Vector3 from, bool hasFrom, float noControl, float keepDistance, float keepTime, bool grounded ) =>
-		Throw( new StageLaunch { Velocity = velocity, From = hasFrom ? from : null, NoControl = noControl, KeepDistance = keepDistance, KeepTime = keepTime, Grounded = grounded } );
+	void LaunchOwner( Vector3 velocity, Vector3 from, bool hasFrom, float noControl, float keepDistance, float keepTime, bool grounded, bool route ) =>
+		Throw( new StageLaunch { Velocity = velocity, From = hasFrom ? from : null, NoControl = noControl, KeepDistance = keepDistance, KeepTime = keepTime, Grounded = grounded, Route = route } );
 
 	void Throw( StageLaunch launch ) => motion?.Launch( new MotionLaunch
 	{
@@ -28,7 +30,33 @@ public sealed partial class PlayableCharacter : IStageActor
 		KeepDistance = launch.KeepDistance / He2Space.Scale,
 		KeepTime = launch.KeepTime,
 		Grounded = launch.Grounded,
+		Route = launch.Route,
 	} );
+
+	bool IStageActor.Hang( IHandhold from, Vector3 velocity, string pose )
+	{
+		if ( from is not Component { IsValid: true } thing ) return false;
+		if ( IsProxy ) HangOwner( thing.GameObject, velocity, pose );
+		else HangHere( thing.GameObject, velocity, pose );
+		return true;
+	}
+
+	[Rpc.Owner]
+	void HangOwner( GameObject from, Vector3 velocity, string pose ) => HangHere( from, velocity, pose );
+
+	/// <summary>He is wherever his hand has to be for the hold, whatever the pose does with it.</summary>
+	void HangHere( GameObject from, Vector3 velocity, string pose )
+	{
+		if ( motion is null || !animator.IsValid() || !Body.IsValid() || from?.GetComponent<IHandhold>() is not { } hold ) return;
+		HangsFrom = from;
+		var grip = hold.Grip;
+		var reach = Body.WorldRotation.Inverse * (animator.Bone( Hand ).Position - Body.WorldPosition);
+		// The bones are those of the last picture. Put here since then, or after a long one, his hand is still where he was.
+		if ( reach.Length > 2.5f * He2Space.Scale ) reach = Vector3.Up * 1.3f * He2Space.Scale;
+		// Not everybody has the pose: those fly along as if something had thrown them.
+		if ( animator.Player?.Machine is { } machine && machine.FindState( pose ) is null ) pose = "SPRING_JUMP";
+		motion.Hang( MotionSpace.Metres( grip.Position - grip.Rotation * reach ), MotionSpace.Axes( grip.Rotation.Forward ), MotionSpace.Axes( grip.Rotation.Up ), MotionSpace.Metres( velocity ), pose );
+	}
 
 	void IStageActor.Ride( StagePath path, float distance, float speed )
 	{
@@ -153,13 +181,16 @@ public sealed partial class PlayableCharacter : IStageActor
 	/// <summary>Seconds he lies there before it goes on. Ours: the game leaves that to its menus.</summary>
 	const float DeadTime = 2;
 
+	/// <summary>When he passed his last checkpoint.</summary>
+	float passedAt;
+
 	/// <summary>Seconds he has been falling.</summary>
 	float falling;
 
 	/// <summary>Whether he has fallen for longer than the stage allows: some have hardly anything deadly below them.</summary>
 	bool FallsTooLong( StageInfo stage, Vector3 from, Vector3 to )
 	{
-		bool held = motion.Grounded || State is MoveState.Grind or MoveState.RailHop or MoveState.Ride or MoveState.Launched or MoveState.WallRun or MoveState.WallCling;
+		bool held = motion.Grounded || State is MoveState.Grind or MoveState.RailHop or MoveState.Ride or MoveState.Launched or MoveState.Hang or MoveState.WallRun or MoveState.WallCling;
 		float rise = Vector3.Dot( to - from, MotionSpace.Direction( motion.WorldUp ) );
 		if ( held || rise > 0 ) falling = 0;
 		else if ( rise < 0 ) falling += Time.Delta;
@@ -171,9 +202,10 @@ public sealed partial class PlayableCharacter : IStageActor
 	{
 		if ( State == MoveState.Dead )
 		{
-			// A stage goes on at its last checkpoint; anywhere else the player gets themselves back.
+			// A stage goes on at its last checkpoint, and so does any other map where a player has set one up; elsewhere the
+			// player gets themselves back.
 			if ( motion.StateTime < DeadTime ) return;
-			if ( StageInfo.Of( Scene ) is not null ) Return();
+			if ( passed || StageInfo.Of( Scene ) is not null ) Return( fell: false );
 			else Leave();
 			return;
 		}
@@ -182,13 +214,38 @@ public sealed partial class PlayableCharacter : IStageActor
 		else if ( !motion.Safe && StageVolume.Hit( Scene, from, to, 0.5f * He2Space.Scale, StageVolumeKind.Damage, out _ ).IsValid() ) HurtHere( to );
 	}
 
-	/// <summary>Back to the last checkpoint.</summary>
-	void Return()
+	/// <summary>Where a fall leads while he is in a part of the stage that has its own place for it.</summary>
+	Transform? fallsLead;
+
+	void IStageActor.FallsLead( Transform? place )
+	{
+		if ( IsProxy ) FallsLeadOwner( place ?? default, place.HasValue );
+		else fallsLead = place;
+	}
+
+	[Rpc.Owner]
+	void FallsLeadOwner( Transform place, bool there ) => fallsLead = there ? place : null;
+
+	/// <summary>Back to the last checkpoint, or after a fall to where it leads here.</summary>
+	void Return( bool fell = true )
 	{
 		if ( motion is null ) return;
+		// What happened since his checkpoint has not happened: the eagle that carried him waits again, rings and enemies are back.
+		// He has no rings then either.
+		if ( StageEvents.Get( Scene ).Restart( passedAt ) )
+		{
+			float gauge = motion.BoostGauge;
+			motion.AddRings( -motion.Rings );
+			motion.BoostGauge = gauge;
+		}
 		// What held him there is behind him now.
 		(runway, bend, banned, falling) = (null, null, MotionButtons.None, 0);
 		motion.Respawn();
+		var foot = fell ? fallsLead : null;
+		if ( foot is { } there ) motion.Teleport( MotionSpace.Metres( there.Position ), MotionSpace.Axes( there.Rotation.Forward ) );
+		StageClock.WakeNear( Scene, MotionSpace.Units( motion.Position ) );
+		runsOut = fallsIn = handover = 0;
+		if ( begun && !passed && foot is null && StageInfo.Of( Scene ) is { } stage ) Start( stage );
 		Show();
 		Put( MotionSpace.Units( motion.Position ), Up );
 		LookAhead( Facing.EulerAngles.yaw );
@@ -203,5 +260,10 @@ public sealed partial class PlayableCharacter : IStageActor
 	[Rpc.Owner]
 	void CheckpointOwner( Transform place ) => Remember( place );
 
-	void Remember( Transform place ) => motion?.Checkpoint( MotionSpace.Metres( place.Position ), MotionSpace.Axes( place.Rotation.Forward ) );
+	void Remember( Transform place )
+	{
+		passed = true;
+		passedAt = Time.Now;
+		motion?.Checkpoint( MotionSpace.Metres( place.Position ), MotionSpace.Axes( place.Rotation.Forward ) );
+	}
 }

@@ -40,7 +40,7 @@ public sealed partial class PlayableCharacter
 	void Listen( HedgehogAnimator from )
 	{
 		if ( Application.IsHeadless ) return;
-		if ( from == animator && Host is { } game ) _ = He2Effects.Preload( game, Home, BoostBurst, RailSparks, RailLanding, WallKick, SecondJump, SpearHand, RingGlint );
+		if ( from == animator && Host is { } game ) _ = He2Effects.Preload( game, Home, [.. Kit.Effects, RailSparks, RailLanding, WallKick, RingGlint, .. SetOf( ShoeFire )?.Emitters.Select( e => e.EffectName ) ?? []] );
 		var clips = started[from] = new ClipEffects( from, () => Sets( from ), entry => Emit( from.Renderer, entry ), Voice );
 		// Switched off and on again he is listened to afresh, and this one has nothing to say any more.
 		from.Happened += e =>
@@ -49,7 +49,7 @@ public sealed partial class PlayableCharacter
 			clips.Heard( e );
 			// The moment a spear leaves his hand.
 			if ( e is { Kind: Formats.AnimGraph.MotionEventKind.Hit, Trigger: { TriggerType: "STATE_ACTION", Name: "spear" } } && Host is { } host )
-				He2Effects.PlayOnBone( from.Renderer, "Eff_Hand_R", host, Home, SpearHand );
+				He2Effects.PlayOnBone( from.Renderer, "Eff_Hand_R", host, Home, Kit.SpearHand );
 		};
 	}
 
@@ -65,18 +65,32 @@ public sealed partial class PlayableCharacter
 			if ( speed > jog.SkatingStartSpeed ) cue = "sd_skate";
 			else if ( speed > jog.MaxSpeed ) cue = "sd_run" + cue[Walk.Length..];
 		}
-		return He2Audio.PlayOn( host, OnGround( cue, "_dirt", Steps( Underfoot ).Sound, c => He2Audio.Find( host, c, Home ).Sheet is not null ), Body, default, 1, Home );
+		return He2Audio.PlayOn( host, Own( host, OnGround( cue, "_dirt", Steps( Underfoot ).Sound, c => He2Audio.Find( host, c, Home ).Sheet is not null ) ), Body, default, 1, Home );
 	}
 
-	EffdbFile Sets( HedgehogAnimator from ) => NpcFiles.Effects( Host, Home, from == rolling ? Machine + "_spin" : Machine );
+	/// <summary>Where a sound or line of his is, for games that give several characters the same names. The rest is looked for everywhere.</summary>
+	string Own( He2Mount host, string cue )
+	{
+		if ( Kit.Sounds is null ) return cue;
+		foreach ( var sheet in new[] { Kit.Sounds, $"{Kit.Lines}_{host.Sounds?.Language}" } )
+			if ( He2Audio.Find( host, $"{sheet}/{cue}" ).IsValid ) return $"{sheet}/{cue}";
+		return cue;
+	}
+
+	EffdbFile Sets( HedgehogAnimator from ) => NpcFiles.Effects( Host, Home, from == rolling ? from.Machine : Machine );
 
 	HedgehogEffect Emit( SkinnedModelRenderer body, EffdbEmitter entry ) => He2Effects.Play( body, Host, Home, entry, Fitting( entry.EffectName ) );
 
 	string Fitting( string effect ) => OnGround( effect, "_ge01", Steps( Underfoot ).Effect, n => He2Effects.Exists( Host, Home, n ) );
 
+	EffdbEmitterSet SetOf( string name ) => Sets( animator )?.FindSet( $"trg_{Machine}@{name}" );
+
 	/// <summary>One of the sets of effects the game starts from code.</summary>
-	List<HedgehogEffect> StartSet( string name ) =>
-		Sets( animator )?.FindSet( $"trg_{Machine}@{name}" ) is { } set ? set.Emitters.Select( e => Emit( animator.Renderer, e ) ).ToList() : [];
+	List<HedgehogEffect> StartSet( string name ) => SetOf( name ) is { } set ? set.Emitters.Select( e => Emit( animator.Renderer, e ) ).ToList() : [];
+
+	/// <summary>The same around the ball.</summary>
+	List<HedgehogEffect> StartOnBall( string name ) =>
+		rolling.IsValid() && Kit.Ball is var ball && Sets( rolling )?.FindSet( $"trg_{NameOf( ball?.Model ?? Character + "spin" )}@{name}" ) is { } set ? set.Emitters.Select( e => Emit( rolling.Renderer, e ) ).ToList() : [];
 
 	/// <summary>An effect the game starts from code by itself: at his feet, or so many metres above them.</summary>
 	HedgehogEffect Start( string effect, float above = 0 ) => He2Effects.PlayOn( Body, Host, Home, Fitting( effect ), new Transform( Vector3.Up * above * He2Space.Scale ) );
@@ -132,44 +146,59 @@ public sealed partial class PlayableCharacter
 		if ( pace == 1 && !paced ) return;
 		paced = pace != 1;
 		foreach ( var effect in Body.GetComponentsInChildren<HedgehogEffect>() ) effect.Speed = pace;
-		if ( rolling.IsValid() ) rolling.Speed = pace;
+		if ( rolling.IsValid() ) rolling.Pace = pace;
 	}
 
 	// Effects the game's code names itself.
-	const string BoostBurst = "ef_sd_boost_impact_fv01", RailSparks = "ef_pl_grind01", RailLanding = "ef_pl_grind_land01",
-		WallKick = "ef_ft_wallkick_ge01", SecondJump = "ef_sd_spinatk01_jump01", SpearHand = "ef_sd_cspear01_hand01", RingGlint = "ef_ob_ring_get01";
+	const string RailSparks = "ef_pl_grind01", RailLanding = "ef_pl_grind_land01",
+		WallKick = "ef_ft_wallkick_ge01", RingGlint = "ef_ob_ring_get01";
 	/// <summary>What Movie Shadow draws through the air in a homing attack, where the others leave streaks.</summary>
 	const string FilmTrail = "ef_msd_spinatk02";
+
+	/// <summary>The sets around him while he boosts: on the ground, in the air, and with all Rings.</summary>
+	static readonly string[] Auras = ["dash_loop", "air_dash_loop", "powdash_loop"];
+
+	/// <summary>The jets of air shoes: five to a sole. Characters who run have no such set.</summary>
+	const string ShoeFire = "footfire01";
+	/// <summary>Metres a second forwards at which the jets light, and at which they go out again.</summary>
+	const float JetsLight = 20, JetsOut = 10;
+
+	/// <summary>The jets burn only while he skates on the ground, boosting or not: a jump, a drift, a brake or a slide puts them out.</summary>
+	bool Burns( bool already ) => State == MoveState.Run && Vector3.Dot( Speed, Body.WorldRotation.Forward ) / He2Space.Scale > (already ? JetsOut : JetsLight);
 
 	/// <summary>The effects his clips say nothing about: the game starts and ends them with his moves.</summary>
 	void ShowMoves( He2Mount host )
 	{
-		bool loose = Loose( State );
-		Keep( "dash_loop", Boosting && !loose, StartSet );
-		Keep( "air_dash_loop", Boosting && loose, StartSet );
+		bool loose = Loose( State ), spins = State == MoveState.SpinDash;
+		var aura = Kit.Aura( Boosting && !spins, loose, PowerBoosting );
+		foreach ( var name in Auras ) Keep( name, name == aura, StartSet );
+		Keep( "spinboost_charge", State == MoveState.SpinCharge, StartOnBall );
+		Keep( "spinboost_loop", spins && Boosting && !PowerBoosting, StartOnBall );
+		Keep( "spinboost_pow_loop", spins && Boosting && PowerBoosting, StartOnBall );
 		Keep( "aura_lightgauge", GaugeFull, StartSet );
+		Keep( ShoeFire, Burns( shown.ContainsKey( ShoeFire ) ), StartSet );
 		ShowEdge();
 		Keep( RailSparks, State == MoveState.Grind, n => [Start( n )] );
 		bool film = Home?.Find( FilmTrail, "cemt" ) is not null;
 		bool ball = State == MoveState.Homing && !Warps;
 		Keep( FilmTrail, film && ball, n => [Start( n, 0.25f )] );
-		trail ??= new HedgehogTrail( host, Home, Table );
+		trail ??= new HedgehogTrail( host, Home, Table, Kit.Streaks );
 		// A spring he came at sends him off from its own place.
 		if ( State == MoveState.Launched && lastMove != State ) trail.Forget();
 		trail.Step( Scene, !film && (ball || State is MoveState.JumpDash or MoveState.Stomp), Body.WorldPosition + Body.WorldRotation.Up * FeetBelow, Body.WorldRotation, CameraDelta );
 
-		// In the air the burst belongs to the set.
-		if ( Boosting && !lastBoost && !loose ) Start( BoostBurst );
+		// Where the air has a set of its own, the burst belongs to that.
+		if ( Boosting && !lastBoost && (!loose || Kit.AirAura == "dash_loop") ) Start( Kit.Burst( mode, spins, PowerBoosting ) );
 		if ( State != lastMove )
 		{
 			if ( State == MoveState.Grind ) Start( RailLanding );
-			if ( State == MoveState.WallJump ) Start( WallKick );
-			if ( State == MoveState.DoubleJump && rolling.IsValid() ) He2Effects.PlayOnBone( rolling.Renderer, "Reference", host, Home, SecondJump );
+			if ( State == MoveState.WallJump && !Rolled ) Start( WallKick );
+			if ( State == MoveState.DoubleJump && rolling.IsValid() && Kit.SecondJump is { } swing ) He2Effects.PlayOnBone( rolling.Renderer, "Reference", host, Home, swing );
 			if ( Loose( lastMove ) && OnFeet( State ) )
 			{
 				StartSet( "jump_e" );
 				// Only the clip for landing on the spot has the sound.
-				if ( State != MoveState.Stand ) Voice( "sd_land_dirt" );
+				if ( State != MoveState.Stand ) Voice( Kit.LandSound );
 			}
 		}
 		(lastMove, lastBoost) = (State, Boosting);
@@ -214,11 +243,8 @@ public sealed partial class PlayableCharacter
 
 	static bool OnFeet( MoveState move ) => move is MoveState.Stand or MoveState.Run or MoveState.Brake or MoveState.QuickTurn or MoveState.Squat or MoveState.Slide or MoveState.Slip or MoveState.Spin or MoveState.Step or MoveState.Drift;
 
-	/// <summary>The one sound without an end that belongs to the boost and not to a move: it goes on from one to the next.</summary>
-	const string BoostSound = "sd_boost_run";
-
 	/// <summary>This one has an end, but the game breaks it off with the move.</summary>
-	const string HomingSound = "sd_homing";
+	string HomingSound => Kit.HomingSound;
 
 	/// <summary>Sounds that end with something, and the move each belongs to.</summary>
 	readonly List<(CuePlayback Sound, bool Boost, MoveState Move, RealTimeSince Age)> lasting = new();
@@ -228,8 +254,9 @@ public sealed partial class PlayableCharacter
 	void Say( string cue, int move = 0 )
 	{
 		if ( Application.IsHeadless || Host is not { } host || !Body.IsValid() ) return;
-		var made = He2Audio.PlayOn( host, cue, Body, default, 1, Home );
-		if ( cue == HomingSound || He2Audio.Find( host, cue, Home ).Cue?.IsInfinite == true ) lasting.Add( (made, cue == BoostSound, (MoveState)move, 0) );
+		var own = Own( host, cue );
+		var made = He2Audio.PlayOn( host, own, Body, default, 1, Home );
+		if ( cue == HomingSound || He2Audio.Find( host, own, Home ).Cue?.IsInfinite == true ) lasting.Add( (made, Kit.BoostSounds.Contains( cue ), (MoveState)move, 0) );
 	}
 
 	void EndSounds()
@@ -287,7 +314,7 @@ public sealed partial class PlayableCharacter
 					animator?.SetState( e.Name, true );
 					break;
 				case Characters.MotionEventKind.Sound:
-					if ( e.Name == HomingSound ) Warps = motion.State == MoveState.Homing && aim is { Id: not null, TakesOver: false };
+					if ( e.Name == HomingSound ) Warps = Kit.Chaos && motion.State == MoveState.Homing && aim is { Id: not null, TakesOver: false };
 					Say( e.Name == HomingSound && Warps ? "sd_telepo_in" : e.Name, (int)motion.State );
 					break;
 				case Characters.MotionEventKind.Hit:

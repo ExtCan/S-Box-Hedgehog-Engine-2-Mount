@@ -102,8 +102,8 @@ public sealed class ObjectWorld
 	public WorldObject Find( Guid id ) => byId.TryGetValue( id, out var o ) ? o : null;
 
 	/// <summary>Reads a .gedit entry of an archive (see <see cref="Read(byte[], RflTemplates, int, string, string, bool)"/>).</summary>
-	public static ObjectWorld Read( PacEntry entry, RflTemplates templates, int version = 0, bool inferSpawnerClass = true ) =>
-		Read( entry.Read(), templates, version, entry.Archive?.Key, entry.FileName, inferSpawnerClass );
+	public static ObjectWorld Read( PacEntry entry, RflTemplates templates, int version = 0, bool inferSpawnerClass = true, Predicate<string> only = null ) =>
+		Read( entry.Read(), templates, version, entry.Archive?.Key, entry.FileName, inferSpawnerClass, only );
 
 	/// <summary>
 	/// Reads a .gedit file. <paramref name="version"/> is 2 or 3, or 0 to tell them apart from the relocation table.
@@ -111,12 +111,13 @@ public sealed class ObjectWorld
 	/// <paramref name="inferSpawnerClass"/> is set and exactly one class has the spawner header's layout hash (the
 	/// object's <see cref="WorldObject.SpawnerClassInferred"/> is then true), else <see cref="WorldObject.Parameters"/>
 	/// stays null. With null <paramref name="templates"/> (another game's file) only objects, transforms and components
-	/// are read. <paramref name="archiveKey"/> and <paramref name="fileName"/> are kept as the file's source.
+	/// are read. <paramref name="archiveKey"/> and <paramref name="fileName"/> are kept as the file's source. With
+	/// <paramref name="only"/> all objects are left out whose type it says no to, which saves nearly all the work.
 	/// Throws <see cref="InvalidDataException"/> when the container or the object list itself is damaged and
 	/// <see cref="NotSupportedException"/> for big-endian or non-v2 BINA containers and unknown versions.
 	/// </summary>
 	public static ObjectWorld Read( byte[] file, RflTemplates templates, int version = 0, string archiveKey = null, string fileName = null,
-		bool inferSpawnerClass = true )
+		bool inferSpawnerClass = true, Predicate<string> only = null )
 	{
 		var bina = BinaRelocations.ReadChecked( file );
 		var reader = new RflReader( templates, bina );
@@ -145,6 +146,7 @@ public sealed class ObjectWorld
 			int pointers = reader.Pointers.Count, anomalies = reader.Anomalies.Count, problemCount = problems.Count;
 			try
 			{
+				if ( only != null && o != 0 && !(reader.ReadPointer( o + 0x08 ) is > 0 and var type && only( reader.ReadString( type ) )) ) continue;
 				list.Add( ReadObject( reader, templates, layout, i, o, problems, inferSpawnerClass ) );
 			}
 			catch ( InvalidDataException ex )
@@ -304,15 +306,16 @@ public sealed class ObjectWorld
 	/// </summary>
 	public static int DetectVersion( BinaFile bina, long array, int count )
 	{
-		var relocations = new HashSet<long>( BinaRelocations.Read( bina ) );
+		// In rising order, and up to hundreds of thousands of them.
+		var relocations = BinaRelocations.Read( bina );
 		int v2 = 0, v3 = 0;
 		for ( int i = 0; i < Math.Min( count, 256 ); i++ )
 		{
 			long slot = bina.DataStart + array + 8L * i;
 			if ( slot < 0 || slot > bina.Data.Length - 8 ) break;
 			long o = BitConverter.ToInt64( bina.Data, (int)slot );
-			if ( relocations.Contains( o + 0x50 ) ) v2++;
-			if ( relocations.Contains( o + 0x90 ) ) v3++;
+			if ( relocations.BinarySearch( o + 0x50 ) >= 0 ) v2++;
+			if ( relocations.BinarySearch( o + 0x90 ) >= 0 ) v3++;
 		}
 		return v2 > v3 ? 2 : 3;
 	}
@@ -527,8 +530,9 @@ public sealed class ObjectWorldSet
 	/// <summary>
 	/// Reads .gedit entries into a set, in the given order. <paramref name="parallelFor"/> runs a body for 0..n-1,
 	/// possibly concurrently; null runs it in sequence. Files that fail to read are listed in <see cref="Errors"/>.
+	/// <paramref name="only"/> picks the types to read, all without it; it is asked from any thread.
 	/// </summary>
-	public static ObjectWorldSet Read( IReadOnlyList<PacEntry> entries, RflTemplates templates, Action<int, Action<int>> parallelFor = null )
+	public static ObjectWorldSet Read( IReadOnlyList<PacEntry> entries, RflTemplates templates, Action<int, Action<int>> parallelFor = null, Predicate<string> only = null )
 	{
 		if ( entries == null ) throw new ArgumentNullException( nameof( entries ) );
 		var read = new ObjectWorld[entries.Count];
@@ -537,7 +541,7 @@ public sealed class ObjectWorldSet
 		{
 			try
 			{
-				read[i] = ObjectWorld.Read( entries[i], templates );
+				read[i] = ObjectWorld.Read( entries[i], templates, only: only );
 			}
 			// Whatever a damaged file throws (a cut one ends early), it costs only that file's layer
 			catch ( Exception ex )

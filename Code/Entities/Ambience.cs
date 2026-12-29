@@ -69,7 +69,7 @@ public sealed class SoundSourceGimmick : StageGimmick
 		if ( !mouth.IsValid() )
 		{
 			mouth = new GameObject( GameObject, true, "Sound" );
-			mouth.Flags |= GameObjectFlags.NotSaved;
+			mouth.Flags |= GameObjectFlags.Hidden | GameObjectFlags.NotSaved;
 		}
 		mouth.WorldPosition = place;
 		playing = StageSounds.Loop( mouth, P.Text( "cueName" ), P.Number( "volume", 1 ) );
@@ -85,7 +85,7 @@ public sealed class SoundTriggerGimmick : VolumeGimmick
 
 	protected override void Enter( IStageActor who )
 	{
-		if ( Application.IsHeadless || He2Mount.Find( "shadowgenerations" ) is not { } mount ) return;
+		if ( Application.IsHeadless || Mount is not { } mount ) return;
 		var cue = P.Text( "cueName" );
 		if ( P.Flag( "isPlay3D" ) ) playing = He2Audio.PlayAt( mount, cue, P.Is( "soundPositionType", "SOUND_POS_MANUAL" ) ? He2Space.Position( P.Vector( "soundPosition" ) ) : WorldPosition, P.Number( "volume", 1 ) );
 		else if ( !who.GameObject.IsProxy ) playing = He2Audio.Play( mount, cue, P.Number( "volume", 1 ) );

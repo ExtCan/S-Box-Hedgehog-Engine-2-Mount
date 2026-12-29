@@ -75,7 +75,7 @@ sealed class He2StockClip
 
 		var result = new He2StockClip();
 		var (archive, model) = (entry.Archive.Key, entry.Name);
-		foreach ( var kind in NpcCatalogue.All.Where( k => k.Archive.Equals( archive, StringComparison.OrdinalIgnoreCase ) && k.Model.Equals( model, StringComparison.OrdinalIgnoreCase ) ).DefaultIfEmpty() )
+		foreach ( var kind in NpcCatalogue.All.Where( k => k.Game == mount.Ident && k.Archive.Equals( archive, StringComparison.OrdinalIgnoreCase ) && k.Model.Equals( model, StringComparison.OrdinalIgnoreCase ) ).DefaultIfEmpty() )
 			if ( Resting( mount, archive, model, kind ) is var (source, clip) && result.clips.All( c => c.Name != NameOf( clip ) ) ) result.Add( mount, source, clip, bones );
 		return result.clips.Count > 0 ? result : null;
 	}

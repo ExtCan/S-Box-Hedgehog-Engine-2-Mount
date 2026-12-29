@@ -18,6 +18,8 @@ public sealed partial class PlayableCharacter
 	void MakeBody()
 	{
 		Body = Make( GameObject, "Character", Character );
+		// Told nothing, it would pick a clip of someone standing, and from a clip alone the machine leads nowhere.
+		Body.GetComponent<HedgehogAnimator>().StartWith = "STAND";
 		MakeBall();
 		if ( string.IsNullOrEmpty( Moves ) ) return;
 		Borrow( Body, Moves, Moves );
@@ -89,8 +91,8 @@ public sealed partial class PlayableCharacter
 
 	protected override void OnUpdate()
 	{
-		// The game was unmounted, or whatever he came from is gone.
-		if ( !IsProxy && (Host is null || stood && !Stand.IsValid()) )
+		// The game was unmounted.
+		if ( !IsProxy && Host is null )
 		{
 			Leave();
 			return;
@@ -105,17 +107,46 @@ public sealed partial class PlayableCharacter
 		FindBody();
 		// The steps of the game are longer than a frame: he turns smoothly from one to the next.
 		float follow = 1 - MathF.Exp( -30 * CameraDelta );
-		shownUp = Vector3.Slerp( shownUp, Up, follow ).Normal;
-		shownFacing = Vector3.Slerp( shownFacing, Facing, follow ).Normal;
+		var (up, ahead) = Stance();
+		shownUp = Vector3.Slerp( shownUp, up, follow ).Normal;
+		shownFacing = Vector3.Slerp( shownFacing, ahead, follow ).Normal;
 		if ( shownUp.IsNearZeroLength ) shownUp = Up;
 		if ( shownFacing.IsNearZeroLength ) shownFacing = Facing;
 		Body.WorldPosition = Middle - shownUp * FeetBelow;
 		Body.WorldRotation = Rotation.LookAt( shownFacing, shownUp );
 		if ( Controller.GetComponentInParent<Sandbox.Movement.ISitTarget>() is not null ) SitDown();
 		if ( !IsProxy ) Animate();
+		HoldOn();
 		if ( climbing && animator.IsValid() ) climbed += animator.WorldRotation * animator.RootMotion.Position;
 		if ( Ball.IsValid() && Ball.Enabled != Rolled ) Roll( Rolled );
 		ShowEffects();
+	}
+
+	/// <summary>
+	/// Which way his head and his front are shown. Thrown by a spring, a dash ring or a jump board he flies head first, looking
+	/// where he flies, and with his belly down once he flies flat.
+	/// </summary>
+	(Vector3 Up, Vector3 Ahead) Stance()
+	{
+		if ( State != MoveState.Launched || Speed.Length < He2Space.Scale ) return (Up, Facing);
+		var head = Speed.Normal;
+		float tilt = MathF.Acos( Math.Clamp( head.z, -1, 1 ) ).RadianToDegree();
+		var front = tilt < 5 ? Facing : tilt < 75 ? Speed.WithZ( 0 ).Normal : Vector3.Down;
+		front = (front - head * front.Dot( head )).Normal;
+		return front.IsNearZeroLength ? (Up, Facing) : (head, front);
+	}
+
+	/// <summary>The hand he hangs by: the one the game puts on the foot of its eagle.</summary>
+	const string Hand = "Hand_L";
+
+	/// <summary>What carries him by the hands.</summary>
+	[Sync] GameObject HangsFrom { get; set; }
+
+	/// <summary>The hand is on it in every picture, not only once a tick.</summary>
+	void HoldOn()
+	{
+		if ( State != MoveState.Hang || !animator.IsValid() || HangsFrom?.GetComponent<IHandhold>() is not { } hold ) return;
+		Body.WorldPosition += hold.Grip.Position - animator.Bone( Hand ).Position;
 	}
 
 	/// <summary>How far his hips are above what he sits on, units. By eye.</summary>
@@ -136,14 +167,22 @@ public sealed partial class PlayableCharacter
 	void Animate()
 	{
 		if ( motion is null || !animator.IsValid() ) return;
-		animator.Speed = CameraDelta / MathF.Max( Time.Delta, 1e-6f );
+		animator.Pace = CameraDelta / MathF.Max( Time.Delta, 1e-6f );
 		var rules = motion.Rules;
 		var (jog, skate, run) = (rules.Jog, rules.Skate, rules.Running);
 		float v = Speed.Length / He2Space.Scale;
 		// Something stops him while he pushes on: he jogs on the spot, at the speed the first push of the stick gives him.
 		if ( State == MoveState.Run && stick.LengthSquared >= 0.0025f ) v = MathF.Max( v, jog.StartSpeed );
-		animator.Set( "RUN_BLEND", Curve( v, (0, 0), (jog.MaxSpeed, 0.5f), (jog.SkatingStartSpeed, 1), (skate.MaxSpeed, 2) ) );
-		animator.Set( "RUN_SPEED", Curve( v, (0, 0), (jog.StartSpeed, jog.StartAnimSpeed), (jog.MaxSpeed, jog.AnimSpeed), (skate.MaxSpeed, skate.AnimSpeed) ) );
+		if ( rules.Frontiers is { } frontiers )
+		{
+			animator.Set( "RUN_BLEND", Curve( v, frontiers.RunBlend ) );
+			animator.Set( "RUN_SPEED", Curve( v, frontiers.RunRate ) );
+		}
+		else
+		{
+			animator.Set( "RUN_BLEND", Curve( v, (0, 0), (jog.MaxSpeed, 0.5f), (jog.SkatingStartSpeed, 1), (skate.MaxSpeed, 2) ) );
+			animator.Set( "RUN_SPEED", Curve( v, (0, 0), (jog.StartSpeed, jog.StartAnimSpeed), (jog.MaxSpeed, jog.AnimSpeed), (skate.MaxSpeed, skate.AnimSpeed) ) );
+		}
 		animator.Set( "SPEED_RATIO", (v / rules.Grind.MaxSpeed).Clamp( 0, 1 ) );
 		foreach ( var plain in PlainSpeeds ) animator.Set( plain, 1 );
 
@@ -155,17 +194,39 @@ public sealed partial class PlayableCharacter
 		float turned = Vector3.GetAngle( old, Facing ) * -MathF.Sign( Vector3.Dot( Vector3.Cross( old, Facing ), Up ) );
 		float wanted = MathF.Sign( turned ) * MathX.LerpInverse( MathF.Abs( turned ), run.LeanAngleMin, run.LeanAngleMax );
 		lean = MathX.Approach( lean, wanted, (MathF.Abs( wanted ) < 0.01f ? run.LeanBackSpeed : run.LeanSpeed) * CameraDelta );
-		animator.Set( "LR", lean );
+		animator.Set( "LR", State == MoveState.Drift ? motion.DriftLean : lean );
+		animator.Set( "EAGLE_LR", lean );
 
 		// In the air and along walls every move has an end of its own; only what he threw a spear in goes on.
-		if ( animator.Finished && !climbing && !aside && (State is MoveState.Stand or MoveState.Run or MoveState.Grind || animator.State.StartsWith( "SHOT_" )) ) animator.SetState( motion.Onward );
+		if ( animator.Finished && !climbing && !aside && (State is MoveState.Stand or MoveState.Run or MoveState.Grind || State == MoveState.Stomp && rules.Frontiers is not null || animator.State.StartsWith( "SHOT_" )) ) animator.SetState( motion.Onward );
 		// Running and boosting have a clip each, and what leads back to running by itself doesn't know which of them it should be.
-		else if ( State == MoveState.Run && animator.State is "RUNNING" or "BOOST" && animator.State != motion.Onward ) animator.SetState( motion.Onward );
+		else if ( State == MoveState.Run && animator.State is "RUNNING" or "BOOST" or "TAILS_RUN" or "TAILS_BOOST" && animator.State != motion.Onward ) animator.SetState( motion.Onward );
+		Fidget();
 
 		if ( State != MoveState.WallRun ) return;
 		var side = Vector3.Cross( Up, Vector3.Up ).Normal;
 		animator.Set( "WALLRUN_LR", -Vector3.Dot( Facing, side ) );
 		animator.Set( "WALLRUN_UD", Facing.z );
+	}
+
+	/// <summary>How long he stands about before he makes a gesture, seconds: drawn anew each time, between these two in both games.</summary>
+	const float RestMin = 8, RestMax = 15;
+	float rested, restsFor;
+	string gesture;
+
+	/// <summary>Left standing about, he stretches or looks around now and then.</summary>
+	void Fidget()
+	{
+		bool stands = animator.State == "STAND";
+		// Shadow's next one is counted from the beginning of the last, everyone else's from its end.
+		if ( State != MoveState.Stand || climbing || aside || !stands && !(Kit.Chaos && animator.State == gesture) ) rested = 0;
+		if ( rested == 0 ) restsFor = Random.Shared.Float( RestMin, RestMax );
+		rested += CameraDelta;
+		if ( rested < restsFor || !stands ) return;
+		// He never makes the same one twice in a row; the others may.
+		var others = Kit.Gestures( mode ).Where( g => (g != gesture || !Kit.Chaos) && animator.Player.Machine.FindState( g ) is not null ).ToArray();
+		rested = 0;
+		if ( others.Length > 0 ) animator.SetState( gesture = Random.Shared.FromArray( others ) );
 	}
 
 	/// <summary>Rates the game sets from code that can't be read; the clips are right at 1.</summary>
@@ -210,7 +271,7 @@ public sealed partial class PlayableCharacter
 	/// <summary>His hands are his own. Whatever is drawn while he runs about goes away again.</summary>
 	void PutWeaponsAway()
 	{
-		if ( Controller.GetComponent<BaseInventoryComponent>() is not { ActiveItem: { } item } bag || !item.IsValid() ) return;
+		if ( Controller.GetComponent<BaseInventoryComponent>() is not { ActiveItem: { } item } bag || !item.IsValid() || item is StageBuilder ) return;
 		holstered ??= item;
 		bag.Switch( null, true );
 	}

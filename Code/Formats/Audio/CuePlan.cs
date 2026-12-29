@@ -59,6 +59,9 @@ public sealed class CuePlanTrack
 	/// <summary>Command 33 on the track: its voices are silent (kept so the structure and timing stay complete).</summary>
 	public bool Muted { get; internal set; }
 
+	/// <summary>Chance in percent that the track plays at all (command 43); 100 = always.</summary>
+	public int PlayChance => Source?.Parameters.PlayChance ?? 100;
+
 	/// <summary><see cref="CuePlanVoice"/>s and nested <see cref="CuePlanSequence"/>s.</summary>
 	public IReadOnlyList<CuePlanNode> Items { get; internal set; }
 }
@@ -87,6 +90,29 @@ public sealed class CuePlanRandom
 	public float DrawPitchCents( Random random ) => PitchRange > 0 ? ((float)random.NextDouble() * 2 - 1) * PitchRange : 0;
 }
 
+/// <summary>A time-driven curve on a voice's path (see <see cref="AcbAisac.IsTimed"/>) and the stretch of the cue it belongs to.</summary>
+public sealed class CuePlanTimed
+{
+	public AcbAisac Aisac { get; internal set; }
+
+	/// <summary>When its time starts to count, in milliseconds of the cue.</summary>
+	public double StartMs { get; internal set; }
+
+	/// <summary>How long it applies: a block of music has its own curves. Infinity for all others.</summary>
+	public double LengthMs { get; internal set; } = double.PositiveInfinity;
+
+	/// <summary>It starts over with every round of an endless block.</summary>
+	public bool Repeats { get; internal set; }
+
+	/// <summary>Its volume factor and pitch this long after the cue began.</summary>
+	public (float Volume, float PitchCents) At( double cueMs )
+	{
+		double ms = cueMs - StartMs;
+		if ( Repeats && ms > 0 ) ms %= LengthMs;
+		return ms < 0 || ms >= LengthMs ? (1, 0) : (Aisac.VolumeAt( (float)ms ), Aisac.PitchAt( (float)ms ));
+	}
+}
+
 /// <summary>
 /// A leaf of a <see cref="CuePlan"/>: one waveform with every parameter of its path (Sequence → Track → Synth, through
 /// nested sequences and inside links) already combined:
@@ -107,17 +133,37 @@ public sealed class CuePlanVoice : CuePlanNode
 
 	public int Channels => Waveform.Channels;
 	public int SampleRate => Waveform.SampleRate;
-	public int SampleCount => Waveform.SampleCount;
+	/// <summary>Sample frames a channel, of the whole <see cref="Chain"/> when there is one.</summary>
+	public int SampleCount => Chain.Count == 0 ? Waveform.SampleCount : ChainStart( Chain.Count );
 
-	/// <summary>The waveform loops [LoopStart, LoopEnd) (sample frames) until stopped.</summary>
-	public bool Loops => Waveform.Loops;
-	public int LoopStart => Waveform.LoopStart;
-	public int LoopEnd => Waveform.LoopEnd;
+	/// <summary>
+	/// Music made of blocks: every wave of its course, <see cref="Waveform"/> first, each to start on the exact sample the one
+	/// before it ends at. Empty for all other voices. <see cref="OpenReader"/> and <see cref="Decode"/> give them as one wave.
+	/// </summary>
+	public IReadOnlyList<AcbWaveform> Chain { get; internal set; } = Array.Empty<AcbWaveform>();
+
+	/// <summary>The last wave of the <see cref="Chain"/> plays again and again.</summary>
+	public bool ChainLoops { get; internal set; }
+
+	/// <summary>The waveform, or the end of the chain, loops [LoopStart, LoopEnd) (sample frames) until stopped.</summary>
+	public bool Loops => Chain.Count == 0 ? Waveform.Loops : ChainLoops;
+	public int LoopStart => Chain.Count == 0 ? Waveform.LoopStart : ChainLoops ? ChainStart( Chain.Count - 1 ) : -1;
+	public int LoopEnd => Chain.Count == 0 ? Waveform.LoopEnd : ChainLoops ? SampleCount : -1;
+
+	int ChainStart( int part )
+	{
+		int at = 0;
+		for ( int i = 0; i < part; i++ ) at += Chain[i].SampleCount;
+		return at;
+	}
 
 	/// <summary>Start position inside the waveform (from a track's start offset, event 997); 0 normally.</summary>
 	public int SeekMs { get; internal set; }
 
-	/// <summary>Product of the volume commands (146/148) on the path, without the sheet volume or AISACs.</summary>
+	/// <summary>
+	/// Product of the volume commands (146/148, 87 to 89) on the path, without the sheet volume or AISACs. A voice that goes to
+	/// the centre speaker (16, 83, 84) has that level in it: on two speakers it sounds like a mono wave straight ahead.
+	/// </summary>
 	public float Volume { get; internal set; } = 1;
 
 	/// <summary>Sum of the random volume ranges (148) on the path; <see cref="Randoms"/> has them one by one.</summary>
@@ -184,7 +230,32 @@ public sealed class CuePlanVoice : CuePlanNode
 	public float? MinDistance { get; internal set; }
 	public float? MaxDistance { get; internal set; }
 
-	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto (unverified); null when unset (BGM, voices, UI: play 2D).</summary>
+	/// <summary>The control command 75 makes follow the distance; null when unset.</summary>
+	internal int? NamedDistanceControl { get; set; }
+
+	/// <summary>
+	/// The control through which curves of a placed voice follow the distance to the listener (<see cref="DistanceControlAt"/>), -1 when
+	/// none does; the distance leaves flat voices alone. With such a curve the sound runtime leaves its own attenuation
+	/// (<see cref="DistanceGain"/>) out. Command 75 says which control it is, but many cues with a curve for the distance don't have it.
+	/// The project's control called "distance" stands in for them: their curves would do nothing otherwise, so the game is taken to
+	/// set it on its sound sources (unverified).
+	/// </summary>
+	public int DistanceControl( AcfConfig config )
+	{
+		int control = NamedDistanceControl ?? config?.ControlNamed( "distance" ) ?? -1;
+		foreach ( var a in Aisacs ) if ( !a.IsTimed && a.ControlId == control ) return control;
+		foreach ( string name in GlobalAisacs ) if ( config?.GlobalAisac( name ) is { IsTimed: false } a && a.ControlId == control ) return control;
+		return -1;
+	}
+
+	/// <summary>Where that control stands this far from the listener: 0 up to the min distance, 1 from the max distance on.</summary>
+	public float DistanceControlAt( float distance )
+	{
+		float min = MinDistance ?? 0, max = MaxDistance ?? 0;
+		return distance <= min ? 0 : distance >= max ? 1 : (distance - min) / (max - min);
+	}
+
+	/// <summary>70: 0 flat, 1 and 2 placed in the world; null when unset (music, voices, menus, also many effects: flat, and no distance counts).</summary>
 	public int? PanType { get; internal set; }
 
 	/// <summary>True when the cue is positional (pan type 1 or 2).</summary>
@@ -197,6 +268,16 @@ public sealed class CuePlanVoice : CuePlanNode
 	public int Category { get; internal set; } = -1;
 	public string CategoryName { get; internal set; }
 
+	/// <summary>All its categories by id, the one above first (see <see cref="AcbParameters.Categories"/>).</summary>
+	public IReadOnlyList<int> Categories { get; internal set; } = Array.Empty<int>();
+
+	/// <summary>True when one of <see cref="Categories"/> has this name.</summary>
+	public bool IsInCategory( string name )
+	{
+		foreach ( int id in Categories ) if ( Sheet.CategoryName( id ) == name ) return true;
+		return false;
+	}
+
 	/// <summary>Bus sends per bus, levels multiplied along the path; MasterOut is the dry level [U: combination rule].</summary>
 	public IReadOnlyList<AcbBusSend> BusSends { get; internal set; } = Array.Empty<AcbBusSend>();
 
@@ -207,6 +288,9 @@ public sealed class CuePlanVoice : CuePlanNode
 
 	/// <summary>Local AISACs on the path, for runtime control (control id → value); their start values are folded into AisacVolume / AisacPitchCents.</summary>
 	public IReadOnlyList<AcbAisac> Aisacs { get; internal set; } = Array.Empty<AcbAisac>();
+
+	/// <summary>Those of <see cref="Aisacs"/> that run by themselves: fades and glides. Not in AisacVolume / AisacPitchCents, see <see cref="EvaluateAisacs"/>.</summary>
+	public IReadOnlyList<CuePlanTimed> Timed { get; internal set; } = Array.Empty<CuePlanTimed>();
 
 	/// <summary>Global (ACF) AISAC names on the path (switch_reverb, Aisac_slomo, rolloff_dummy).</summary>
 	public IReadOnlyList<string> GlobalAisacs { get; internal set; } = Array.Empty<string>();
@@ -227,17 +311,51 @@ public sealed class CuePlanVoice : CuePlanNode
 		return fallback;
 	}
 
-	/// <summary>AISAC volume and pitch for live control values (null = the control's start value).</summary>
-	public (float Volume, float PitchCents) EvaluateAisacs( Func<int, float?> control )
+	/// <summary>AISAC volume and pitch for live control values (null = the control's start value), <paramref name="cueMs"/> after the cue began.</summary>
+	public (float Volume, float PitchCents) EvaluateAisacs( Func<int, float?> control, double cueMs = 0 )
 	{
-		float volume = 1, pitch = 0;
+		var (volume, pitch) = TimedAt( cueMs );
 		foreach ( var a in Aisacs )
 		{
+			if ( a.IsTimed ) continue;
 			float x = control?.Invoke( a.ControlId ) ?? a.StartControl;
 			volume *= a.VolumeAt( x );
 			pitch += a.PitchAt( x );
 		}
 		return (volume, pitch);
+	}
+
+	/// <summary>What the <see cref="Timed"/> curves are at, <paramref name="cueMs"/> after the cue began.</summary>
+	public (float Volume, float PitchCents) TimedAt( double cueMs )
+	{
+		float volume = 1, pitch = 0;
+		foreach ( var t in Timed )
+		{
+			var (v, p) = t.At( cueMs );
+			volume *= v;
+			pitch += p;
+		}
+		return (volume, pitch);
+	}
+
+	/// <summary>The voice's samples a little at a time, read and decoded with the game's key (0 = not encrypted).</summary>
+	public IPcmReader OpenReader( ulong key = 0 )
+	{
+		HcaPcmReader Open( AcbWaveform w ) => new( Sheet.ReadWaveform( w.Index ), key, Sheet.SubkeyOf( w.Index ) );
+		if ( Chain.Count == 0 ) return Open( Waveform );
+		var waves = new HcaPcmReader[Chain.Count];
+		for ( int i = 0; i < waves.Length; i++ ) waves[i] = Open( Chain[i] );
+		return new CueChainReader( waves, ChainLoops );
+	}
+
+	/// <summary>All samples of the voice (see <see cref="AcbCueSheet.DecodeWaveform"/>).</summary>
+	public HcaAudio Decode( ulong key = 0, bool stopAtLoopEnd = false )
+	{
+		if ( Chain.Count == 0 ) return Sheet.DecodeWaveform( WaveformIndex, key, stopAtLoopEnd );
+		var reader = OpenReader( key );
+		var samples = new short[reader.SampleCount * reader.Channels];
+		reader.Read( samples );
+		return new HcaAudio( samples, reader.Channels, reader.SampleRate, reader.Loops, reader.LoopStart, reader.LoopEnd );
 	}
 
 	public override string ToString()
@@ -259,6 +377,8 @@ public sealed class CuePlanVoice : CuePlanNode
 		if ( BusSends.Count > 0 ) sb.Append( $" sends [{string.Join( " ", BusSends )}]" );
 		if ( Envelope != null ) sb.Append( $" env [{Envelope}]" );
 		if ( Aisacs.Count > 0 ) sb.Append( $" aisacs {Aisacs.Count}" );
+		if ( Timed.Count > 0 ) sb.Append( $" ({Timed.Count} over time)" );
+		if ( Chain.Count > 0 ) sb.Append( $" chain of {Chain.Count} waves{(ChainLoops ? ", the last endless" : "")}" );
 		if ( GlobalAisacs.Count > 0 ) sb.Append( $" global [{string.Join( ",", GlobalAisacs )}]" );
 		if ( Muted ) sb.Append( " MUTED" );
 		return sb.ToString();
@@ -299,6 +419,12 @@ public sealed class CuePlan
 	/// <summary>Stop actions of the cue's sequence: on Stop, run these (7100 on a cue = play that cue).</summary>
 	public IReadOnlyList<AcbAction> StopActions { get; }
 
+	/// <summary>What the cue does to other cues while it plays, each at its time. A few cues play nothing and only do this.</summary>
+	public IReadOnlyList<AcbAction> Actions { get; }
+
+	/// <summary>The blocks of music made of them (<see cref="AcbCueSheet.GetPlan(AcbCue, int)"/> can start at any), empty for other cues.</summary>
+	public IReadOnlyList<AcbBlock> Blocks { get; }
+
 	/// <summary>Things the builder could not represent exactly (unsupported reference kinds, recursion).</summary>
 	public IReadOnlyList<string> Warnings => warnings;
 
@@ -313,7 +439,7 @@ public sealed class CuePlan
 	readonly List<CuePlanVoice> voices = new();
 	readonly List<string> warnings = new();
 
-	CuePlan( AcbCueSheet sheet, AcbCue cue )
+	CuePlan( AcbCueSheet sheet, AcbCue cue, int block )
 	{
 		Sheet = sheet;
 		Cue = cue;
@@ -326,6 +452,7 @@ public sealed class CuePlan
 					var seq = sheet.Sequences[cue.ReferenceIndex];
 					Parameters = seq.Parameters;
 					StopActions = seq.StopActions;
+					Actions = seq.Actions;
 				}
 				Root = BuildSequence( cue.ReferenceIndex, root, 0 );
 				break;
@@ -335,17 +462,27 @@ public sealed class CuePlan
 			case AcbReferenceType.Waveform:
 				Root = BuildVoice( cue.ReferenceIndex, root, 0 );
 				break;
+			case AcbReferenceType.BlockSequence when cue.ReferenceIndex < sheet.BlockSequences.Count:
+			{
+				var music = sheet.BlockSequences[cue.ReferenceIndex];
+				Parameters = music.Parameters;
+				Blocks = music.Blocks;
+				Root = BuildBlocks( music, root, block );
+				break;
+			}
 			default:
 				warnings.Add( $"cue reference type {cue.ReferenceType} is not supported" );
 				break;
 		}
 		Parameters ??= AcbParameters.Empty;
 		StopActions ??= Array.Empty<AcbAction>();
+		Actions ??= Array.Empty<AcbAction>();
+		Blocks ??= Array.Empty<AcbBlock>();
 		if ( Root is CuePlanSequence s && s.Tracks.Count == 0 ) Root = null; // an empty cue
 	}
 
-	/// <summary>Builds the plan of a cue (use <see cref="AcbCueSheet.GetPlan(AcbCue)"/> for the cached one).</summary>
-	public static CuePlan Build( AcbCueSheet sheet, AcbCue cue ) => new( sheet, cue );
+	/// <summary>Builds the plan of a cue (use <see cref="AcbCueSheet.GetPlan(AcbCue, int)"/> for the cached one).</summary>
+	public static CuePlan Build( AcbCueSheet sheet, AcbCue cue, int block = 0 ) => new( sheet, cue, block );
 
 	// ------------------------------------------------------------------------------------------------ building
 
@@ -356,14 +493,18 @@ public sealed class CuePlan
 		public float Volume = 1, VolumeRandom;
 		public int Pitch, PitchRandom;
 		public List<CuePlanRandom> Randoms = new();
-		public float PanAngle;
+		public float PanAngle, PanVolume = 1;
+		public float? Centre;
 		public float? MinDistance, MaxDistance;
-		public int? PanType;
-		public int Category = -1;
+		public int? PanType, DistanceControl;
+		public IReadOnlyList<int> Categories = Array.Empty<int>();
 		public List<AcbBusSend> Sends = new();
 		public AcbEnvelope Envelope;
 		public bool Muted;
 		public List<AcbAisac> Aisacs = new();
+		public List<CuePlanTimed> Timed = new();
+		public double TimedLength = double.PositiveInfinity; // of the block of music the path is in
+		public bool TimedRepeats;
 		public List<string> GlobalAisacs = new();
 		public string Path = "";
 		public AcbSynth Synth;
@@ -373,7 +514,8 @@ public sealed class CuePlan
 
 		public static Context Root( AcbCueSheet sheet ) => new() { Sheet = sheet };
 
-		public Context With( string label, AcbParameters p, IReadOnlyList<int> localAisacs, IReadOnlyList<string> globalAisacs )
+		/// <param name="time">When the node starts: the time its own curves count from.</param>
+		public Context With( string label, AcbParameters p, IReadOnlyList<int> localAisacs, IReadOnlyList<string> globalAisacs, double time = 0 )
 		{
 			// A field-by-field copy (MemberwiseClone is not on the s&box whitelist).
 			var c = new Context
@@ -385,14 +527,20 @@ public sealed class CuePlan
 				PitchRandom = PitchRandom,
 				Randoms = new List<CuePlanRandom>( Randoms ),
 				PanAngle = PanAngle,
+				PanVolume = PanVolume,
+				Centre = Centre,
 				MinDistance = MinDistance,
 				MaxDistance = MaxDistance,
 				PanType = PanType,
-				Category = Category,
+				DistanceControl = DistanceControl,
+				Categories = Categories,
 				Sends = new List<AcbBusSend>( Sends ),
 				Envelope = Envelope,
 				Muted = Muted,
 				Aisacs = new List<AcbAisac>( Aisacs ),
+				Timed = new List<CuePlanTimed>( Timed ),
+				TimedLength = TimedLength,
+				TimedRepeats = TimedRepeats,
 				GlobalAisacs = new List<string>( GlobalAisacs ),
 				Path = Path.Length > 0 ? Path + " > " + label : label,
 				Synth = Synth,
@@ -409,10 +557,13 @@ public sealed class CuePlan
 				if ( p.VolumeRandomRange > 0 || p.PitchRandomCents > 0 )
 					c.Randoms.Add( new CuePlanRandom { Volume = p.Volume ?? 1, VolumeRange = p.VolumeRandomRange, PitchRange = p.PitchRandomCents } );
 				if ( p.PanAngle != null ) c.PanAngle += p.PanAngle.Value;
+				if ( p.PanVolume != null ) c.PanVolume *= p.PanVolume.Value;
+				if ( p.CentreLevel != null ) c.Centre = (c.Centre ?? 1) * p.CentreLevel.Value;
 				c.MinDistance ??= p.MinDistance;
 				c.MaxDistance ??= p.MaxDistance;
 				c.PanType ??= p.PanType;
-				if ( c.Category < 0 && p.Categories.Count > 0 ) c.Category = p.Categories[0];
+				c.DistanceControl ??= p.DistanceControl + Sheet.FirstControl;
+				if ( c.Categories.Count == 0 ) c.Categories = p.Categories;
 				foreach ( var send in p.BusSends )
 				{
 					int at = c.Sends.FindIndex( s => s.StringIndex == send.StringIndex );
@@ -422,13 +573,22 @@ public sealed class CuePlan
 				c.Envelope = AcbEnvelope.Merge( c.Envelope, p.Envelope );
 				c.Muted |= p.Muted;
 			}
-			if ( localAisacs != null )
-				foreach ( int a in localAisacs )
-					if ( a < Sheet.Aisacs.Count ) c.Aisacs.Add( Sheet.Aisacs[a] );
+			if ( localAisacs != null ) c.AddAisacs( localAisacs, time );
 			if ( globalAisacs != null )
 				foreach ( var g in globalAisacs )
 					if ( !c.GlobalAisacs.Contains( g ) ) c.GlobalAisacs.Add( g );
 			return c;
+		}
+
+		public void AddAisacs( IReadOnlyList<int> rows, double time )
+		{
+			foreach ( int row in rows )
+			{
+				if ( row >= Sheet.Aisacs.Count ) continue;
+				var a = Sheet.Aisacs[row];
+				Aisacs.Add( a );
+				if ( a.IsTimed ) Timed.Add( new CuePlanTimed { Aisac = a, StartMs = time, LengthMs = TimedLength, Repeats = TimedRepeats } );
+			}
 		}
 	}
 
@@ -437,7 +597,7 @@ public sealed class CuePlan
 		if ( index < 0 || index >= Sheet.Sequences.Count ) { warnings.Add( $"{ctx.Path}: sequence {index} does not exist" ); return null; }
 		if ( ctx.Depth >= MaxDepth || ctx.SequencePath.Contains( index ) ) { warnings.Add( $"{ctx.Path}: sequence {index} recurses; not followed" ); return null; }
 		var seq = Sheet.Sequences[index];
-		var c = ctx.With( "seq " + index, seq.Parameters, seq.LocalAisacs, seq.GlobalAisacs );
+		var c = ctx.With( "seq " + index, seq.Parameters, seq.LocalAisacs, seq.GlobalAisacs, time );
 		c.Depth++;
 		c.SequencePath.Add( index );
 		var tracks = new List<CuePlanTrack>();
@@ -459,9 +619,76 @@ public sealed class CuePlan
 		};
 	}
 
+	/// <summary>
+	/// The course of music made of blocks while the game never asks for another one: from block <paramref name="first"/> to
+	/// the first endless one. The waves that fill the blocks become one voice, a <see cref="CuePlanVoice.Chain"/>; what else a
+	/// block plays stays a voice of its own and ends with the block.
+	/// </summary>
+	CuePlanNode BuildBlocks( AcbBlockSequence music, Context ctx, int first )
+	{
+		const double Close = 3; // times are rounded: a wave can miss its block's start or end by this many milliseconds
+		var c = ctx.With( "blocks " + music.Index, music.Parameters, music.LocalAisacs, music.GlobalAisacs );
+		var tracks = new List<CuePlanTrack>();
+		foreach ( int t in music.Tracks ) if ( t < Sheet.Tracks.Count ) tracks.Add( BuildTrack( Sheet.Tracks[t], c, 0 ) );
+
+		var chain = new List<AcbWaveform>();
+		var timed = new List<CuePlanTimed>();
+		var passed = new List<int>();
+		CuePlanVoice main = null;
+		double time = 0;
+		for ( int at = first; at >= 0 && at < music.Blocks.Count; )
+		{
+			if ( passed.Contains( at ) ) { warnings.Add( $"{c.Path}: the blocks go round without an endless one; played once" ); break; }
+			passed.Add( at );
+			var block = music.Blocks[at];
+			int start = (int)Math.Round( time );
+			var inside = c.With( "block " + block.Index, null, null, null );
+			inside.TimedLength = block.LengthMs;
+			inside.TimedRepeats = block.IsEndless;
+			inside.AddAisacs( block.LocalAisacs, time );
+			bool chained = false;
+			foreach ( int t in block.Tracks )
+			{
+				if ( t >= Sheet.Tracks.Count ) { warnings.Add( $"{inside.Path}: track {t} does not exist" ); continue; }
+				var track = BuildTrack( Sheet.Tracks[t], inside, start );
+				var others = new List<CuePlanNode>();
+				foreach ( var item in track.Items )
+				{
+					if ( !chained && chain.Count == passed.Count - 1 && item is CuePlanVoice v && v.StartMs - start < Close && v.SeekMs == 0 && !v.Muted
+						&& Math.Abs( v.Waveform.Duration * 1000 - block.LengthMs ) < Close
+						&& (main == null || v.Channels == main.Channels && v.SampleRate == main.SampleRate) )
+					{
+						chained = true;
+						chain.Add( v.Waveform );
+						foreach ( var curve in v.Timed ) if ( !timed.Contains( curve ) ) timed.Add( curve );
+						if ( main == null ) { main = v; others.Add( v ); }
+						else voices.Remove( v );
+						continue;
+					}
+					if ( item.StartMs > time + block.LengthMs - Close ) { Walk( item, n => { if ( n is CuePlanVoice late ) voices.Remove( late ); } ); continue; }
+					if ( block.IsEndless ) SetRepeat( item, (int)Math.Round( block.LengthMs ), -1 );
+					else SetStop( item, start + (int)Math.Round( block.LengthMs ) );
+					others.Add( item );
+				}
+				tracks.Add( new CuePlanTrack { Source = track.Source, Muted = track.Muted, Items = others } );
+			}
+			if ( !chained && (block.IsEndless || passed.Count > 1) ) warnings.Add( $"{inside.Path}: no wave fills the block; it isn't joined on the exact sample" );
+			if ( block.IsEndless ) break;
+			time += block.LengthMs;
+			at = block.End == AcbBlockEnd.Jump ? block.Target : at + 1;
+		}
+		if ( main != null )
+		{
+			main.Chain = chain;
+			main.ChainLoops = chain.Count == passed.Count && music.Blocks[passed[^1]].IsEndless;
+			main.Timed = timed;
+		}
+		return new CuePlanSequence { Type = AcbSequenceType.Polyphonic, Tracks = tracks, Weights = Array.Empty<int>(), StateKey = (Sheet, int.MinValue + music.Index) };
+	}
+
 	CuePlanTrack BuildTrack( AcbTrack track, Context ctx, int baseTime )
 	{
-		var c = ctx.With( "track " + track.Index, track.Parameters, track.LocalAisacs, track.GlobalAisacs );
+		var c = ctx.With( "track " + track.Index, track.Parameters, track.LocalAisacs, track.GlobalAisacs, baseTime );
 		var items = new List<CuePlanNode>();
 		var loops = new List<(int Id, int Count, int FirstItem, int Time)>();
 		int cursor = 0, offset = 0;
@@ -534,7 +761,8 @@ public sealed class CuePlan
 		if ( index < 0 || index >= Sheet.Synths.Count ) { warnings.Add( $"{ctx.Path}: synth {index} does not exist" ); return null; }
 		if ( ctx.Depth >= MaxDepth ) { warnings.Add( $"{ctx.Path}: synth {index} nested too deep; not followed" ); return null; }
 		var synth = Sheet.Synths[index];
-		var c = ctx.With( "synth " + index, synth.Parameters, synth.LocalAisacs, synth.GlobalAisacs );
+		time += synth.Parameters.StartDelayMs;
+		var c = ctx.With( "synth " + index, synth.Parameters, synth.LocalAisacs, synth.GlobalAisacs, time );
 		c.Depth++;
 		c.Synth = synth;
 		if ( synth.Items.Count == 1 ) return BuildItem( synth.Items[0], c, time );
@@ -581,17 +809,21 @@ public sealed class CuePlan
 	{
 		if ( index < 0 || index >= Sheet.Waveforms.Count ) { warnings.Add( $"{c.Path}: waveform {index} does not exist" ); return null; }
 		float aisacVolume = 1, aisacPitch = 0;
+		var envelope = c.Envelope;
 		foreach ( var a in c.Aisacs )
 		{
+			if ( a.ReleaseAt( a.StartControl ) is int release ) envelope = AcbEnvelope.Merge( envelope, new AcbEnvelope { ReleaseMs = release } );
+			if ( a.IsTimed ) continue;
 			aisacVolume *= a.VolumeAt( a.StartControl );
 			aisacPitch += a.PitchAt( a.StartControl );
 		}
+		int category = c.Categories.Count > 0 ? c.Categories[0] : -1;
 		var voice = new CuePlanVoice
 		{
 			Sheet = Sheet,
 			Waveform = Sheet.Waveforms[index],
 			StartMs = time,
-			Volume = c.Volume,
+			Volume = c.Volume * (c.PanVolume + (c.Centre ?? 0)),
 			VolumeRandomRange = c.VolumeRandom,
 			AisacVolume = aisacVolume,
 			PitchCents = c.Pitch,
@@ -601,13 +833,16 @@ public sealed class CuePlan
 			MinDistance = c.MinDistance,
 			MaxDistance = c.MaxDistance,
 			PanType = c.PanType,
+			NamedDistanceControl = c.DistanceControl,
 			PanAngle = c.PanAngle,
-			Category = c.Category,
-			CategoryName = c.Category >= 0 ? Sheet.CategoryName( c.Category ) : null,
+			Category = category,
+			CategoryName = category >= 0 ? Sheet.CategoryName( category ) : null,
+			Categories = c.Categories,
 			BusSends = c.Sends.ToArray(),
-			Envelope = c.Envelope,
+			Envelope = envelope,
 			Muted = c.Muted,
 			Aisacs = c.Aisacs.ToArray(),
+			Timed = c.Timed.ToArray(),
 			GlobalAisacs = c.GlobalAisacs.ToArray(),
 			Synth = c.Synth,
 			ViaInsideLink = c.ViaLink,
@@ -671,16 +906,19 @@ public sealed class CuePlan
 			return;
 		}
 		if ( node is not CuePlanSequence s || s.Tracks.Count == 0 ) return;
-		if ( s.PlayChance < 100 && s.PlayChance <= (int)(random.NextDouble() * 100) ) return; // the runtime's own test
+		bool Plays( int chance ) => chance >= 100 || chance > (int)(random.NextDouble() * 100); // the runtime's own test
+		if ( !Plays( s.PlayChance ) ) return;
 		if ( s.Type == AcbSequenceType.Polyphonic )
 		{
 			foreach ( var t in s.Tracks )
-				foreach ( var item in t.Items )
-					Collect( item, state, random, time, result );
+				if ( Plays( t.PlayChance ) )
+					foreach ( var item in t.Items )
+						Collect( item, state, random, time, result );
 			return;
 		}
-		int pick = state.Pick( s, random, time );
-		foreach ( var item in s.Tracks[pick].Items )
+		var pick = s.Tracks[state.Pick( s, random, time )];
+		if ( !Plays( pick.PlayChance ) ) return;
+		foreach ( var item in pick.Items )
 			Collect( item, state, random, time, result );
 	}
 }

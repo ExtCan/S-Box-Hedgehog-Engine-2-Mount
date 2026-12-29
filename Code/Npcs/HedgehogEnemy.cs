@@ -35,7 +35,8 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 	protected Transform Post { get; private protected set; }
 
 	protected GameObject Target { get; private set; }
-	protected Vector3 TargetAt => Target.IsValid() ? CalculateAimPoint( Target ) : WorldPosition + WorldRotation.Forward * M;
+	/// <summary>Far ahead when it has lost its target: what it fires then goes straight on, wherever on its body it comes from.</summary>
+	protected Vector3 TargetAt => Target.IsValid() ? CalculateAimPoint( Target ) : WorldPosition + WorldRotation.Forward * 100 * M;
 	protected float TargetDistance => Target.IsValid() ? Target.WorldPosition.Distance( WorldPosition ) / M : float.MaxValue;
 
 	/// <summary>Seconds a lost target is still followed.</summary>
@@ -73,6 +74,7 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 
 	protected override void OnStart()
 	{
+		Rise();
 		Post = WorldTransform;
 		// Each one may have been given eyes of its own. Who is told to look nowhere is woken by a hit or by the stage.
 		if ( Senses.IsValid() )
@@ -82,7 +84,24 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 			(Senses.SightRange, Senses.FieldOfView, Senses.HearingRange) = (SightRange * M, Math.Clamp( angle, 1, 360 ), 0);
 			Senses.Enabled = SightRange > 0;
 		}
+		// A placed one of Sonic Frontiers can be stronger than the one from the menu.
+		if ( Marker.IsValid() && Networking.IsHost && P.Number( "level" ) is > 0 and var level ) Health = MaxHealth = MathF.Max( 1, Info.HealthIn( Config, level, MaxHealth ) );
 		base.OnStart();
+		_ = EnemyPieces.Preload( Mount, Renderer?.Model?.Name );
+	}
+
+	/// <summary>
+	/// The menu puts the box of the resting pose on the ground. Who hovers goes up from there to where the game has it, or as far as
+	/// there is room; who rests on folded legs would stand in the ground up to the knees and is put on its feet.
+	/// </summary>
+	void Rise()
+	{
+		if ( Info?.Game != FrontiersCatalogue.Game || IsProxy || !GameObject.Tags.Has( "removable" ) ) return;
+		SceneTrace Look( float radius, Vector3 from, Vector3 to ) => Scene.Trace.Sphere( radius, from, to ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris" );
+		var ground = Look( 1, WorldPosition + Vector3.Up * MathF.Max( Size.z, M ), WorldPosition + Vector3.Down * M ).Run();
+		if ( !ground.Hit || ground.StartedSolid ) return;
+		if ( Info.Above > 0 ) WorldPosition = Look( M / 2, ground.EndPosition + Vector3.Up * M, ground.EndPosition + Vector3.Up * Info.Above * M ).Run().EndPosition;
+		else if ( ground.EndPosition.z > WorldPosition.z + 0.1f * M ) WorldPosition = ground.EndPosition;
 	}
 
 	protected override void SetupRelationships()
@@ -122,8 +141,11 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 
 	// ---------------------------------------------------------------- hurting others
 
+	/// <summary>Whom it has hurt, and how long ago.</summary>
+	internal readonly Dictionary<GameObject, TimeSince> Struck = new();
+
 	/// <summary>Hits someone with one of the game's attacks. False when there was nobody to hurt.</summary>
-	protected bool Hit( GameObject who, string attack, Vector3 from ) => EnemyHits.Hit( this, who, NpcFiles.Attack( attack ), from, DamagePerPoint );
+	protected bool Hit( GameObject who, string attack, Vector3 from ) => EnemyHits.Hit( this, who, NpcFiles.Attack( Mount, attack ), from, DamagePerPoint );
 
 	/// <summary>Hits everyone it doesn't like within a ball. Each only once while the same list is passed.</summary>
 	protected bool HitAround( Vector3 center, float radius, string attack, HashSet<GameObject> already = null )
@@ -140,11 +162,11 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 		return any;
 	}
 
-	/// <summary>The same within a box.</summary>
+	/// <summary>The same within a box. The ground is left out: it can't be hurt, and asking for everything over a height field can hang the game.</summary>
 	protected bool HitBox( Vector3 center, Vector3 size, Rotation turned, string attack, HashSet<GameObject> already )
 	{
 		bool any = false;
-		foreach ( var part in Scene.Trace.Box( size, center, center + Vector3.Up * 0.1f ).Rotated( turned ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "debris" ).RunAll() )
+		foreach ( var part in Scene.Trace.Box( size, center, center + Vector3.Up * 0.1f ).Rotated( turned ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "debris", "world" ).RunAll() )
 		{
 			var who = EnemyHits.Victim( part.GameObject );
 			if ( who is null || already.Contains( who ) || !Harms( who ) || !Hit( who, attack, WorldPosition ) ) continue;
@@ -230,11 +252,19 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 	/// <summary>Something else begins in the middle of what it did: puts away what belongs to that.</summary>
 	protected virtual void Interrupted() { }
 
+	private protected override void BreakOff()
+	{
+		Interrupted();
+		Recovered();
+		base.BreakOff();
+	}
+
 	/// <summary>Not there yet, or no more: can't be seen, hit or aimed for.</summary>
 	[Sync, Change( nameof( HiddenChanged ) )] public bool Hidden { get; protected set; }
 	void HiddenChanged( bool was, bool now )
 	{
 		if ( Renderer.IsValid() ) Renderer.Enabled = !now;
+		foreach ( var piece in Under.ToArray() ) piece.Enabled = !now;
 		if ( Weapon.IsValid() ) Weapon.Enabled = !now;
 		foreach ( var part in GetComponentsInChildren<Collider>( true ).ToArray() ) part.Enabled = !now;
 	}
@@ -266,7 +296,7 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 			Show( "damage_roll", 0.05f );
 			for ( float t = 0; t < FlyTime; t += Time.Delta )
 			{
-				push += Vector3.Down * StageRules.Current.Gravity * Time.Delta;
+				push += Vector3.Down * Rules.Gravity * Time.Delta;
 				var wall = Scene.Trace.Sphere( Size.x * 0.8f, Middle, Middle + push * Time.Delta ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris", "ragdoll" ).Run();
 				WorldPosition += wall.EndPosition - wall.StartPosition;
 				if ( wall.Hit && t > 0.05f ) break;
@@ -300,7 +330,7 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 		if ( He2Effects.Exists( Mount, Home, DeadEffect ) ) He2Effects.Play( Mount, Home, DeadEffect, new Transform( at, WorldRotation ) );
 		He2Audio.PlayAt( Mount, DeadSound, at, 1, Home );
 		He2Audio.PlayAt( Mount, "enm_common_dead", at );
-		EnemyPieces.Scatter( Mount, at, speed, Size.x );
+		EnemyPieces.Scatter( Mount, Renderer, at, speed, Size.x );
 	}
 
 	/// <summary>Nothing stays of a robot.</summary>

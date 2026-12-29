@@ -176,7 +176,7 @@ public sealed class EggPawn : HedgehogEnemy
 
 	private protected override ShotKind Shot( string name ) => new()
 	{
-		Attack = "eggpawn_bullet", Speed = P.Number( "canonAttackParam.bulletSpeed" ), Model = "enemy/eggpawn/enm_eggpawn_cannon_missile.vmdl",
+		Attack = "eggpawn_bullet", Speed = P.Number( "canonAttackParam.bulletSpeed" ), Model = "enemy/eggpawn/enm_eggpawn_cannon_missile.vmdl", ModelNose = Nose.X,
 		Trail = "ef_en_eggpawn_missile01", HitEffect = "ef_en_eggpawn_missile_hit01", HitSound = "enm_eggpawn_cannon_hit", Radius = 0.25f,
 	};
 

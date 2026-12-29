@@ -33,8 +33,12 @@ public enum SoundTriggerMode
 {
 	/// <summary><c>o</c>: play once.</summary>
 	OneShot,
-	/// <summary><c>l</c>: loop while the clip plays [INF].</summary>
+	/// <summary><c>l</c>: keep going while the state plays; does nothing if this state's slot still holds a sound.</summary>
 	Loop,
+	/// <summary><c>s</c>: like <see cref="Loop"/>, but starts anew every time (only in Sonic Frontiers).</summary>
+	Start,
+	/// <summary><c>e</c>: end the sound that the same state started in the same slot (only in Sonic Frontiers).</summary>
+	End,
 }
 
 /// <summary>A decoded <c>__EFFEXT</c> payload <c>&lt;o|s|e|l&gt;:&lt;emitterIndex&gt;:&lt;slot&gt;</c>.</summary>
@@ -58,7 +62,7 @@ public sealed class EffectTrigger
 	public override string ToString() => $"{ModeLetter}:{EmitterIndex}:{Slot}";
 }
 
-/// <summary>A decoded <c>__SOUND</c> payload <c>&lt;o|l&gt;:&lt;slot&gt;:&lt;cue&gt;</c>.</summary>
+/// <summary>A decoded <c>__SOUND</c> payload <c>&lt;o|l|s|e&gt;:&lt;slot&gt;:&lt;cue&gt;</c>.</summary>
 public sealed class SoundTrigger
 {
 	public SoundTriggerMode Mode { get; }
@@ -113,7 +117,7 @@ public static class AnimTriggers
 		return true;
 	}
 
-	/// <summary>Parses <c>&lt;o|l&gt;:&lt;slot&gt;:&lt;cue&gt;</c> (the cue is the non-empty rest); false for anything else.</summary>
+	/// <summary>Parses <c>&lt;o|l|s|e&gt;:&lt;slot&gt;:&lt;cue&gt;</c> (the cue is the non-empty rest); false for anything else.</summary>
 	public static bool TryParseSound( string payload, out SoundTrigger sound )
 	{
 		sound = null;
@@ -123,6 +127,8 @@ public static class AnimTriggers
 		{
 			case 'o': mode = SoundTriggerMode.OneShot; break;
 			case 'l': mode = SoundTriggerMode.Loop; break;
+			case 's': mode = SoundTriggerMode.Start; break;
+			case 'e': mode = SoundTriggerMode.End; break;
 			default: return false;
 		}
 		int colon = payload.IndexOf( ':', 2 );

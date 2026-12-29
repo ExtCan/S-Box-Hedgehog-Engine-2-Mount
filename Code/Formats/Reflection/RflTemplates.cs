@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 
 /// <summary>
 /// Member type ids of the HE2 reflection system: the ucsl "rangers" type set, used by Frontiers and Shadow Generations.
@@ -460,7 +461,7 @@ public sealed class RflObjectType
 }
 
 /// <summary>
-/// A resource type stored as REF2 reflection data whose files always hold one root class, e.g. <c>.gismop</c>
+/// A resource type stored as reflection data whose files always hold one root class, e.g. <c>.gismop</c>
 /// (<c>ResGismoConfigPlan</c>) → GismoConfigPlanData. Plain <c>.rfl</c> files (ResReflection) hold many classes and are
 /// not listed.
 /// </summary>
@@ -512,7 +513,7 @@ public sealed class RflComponentType
 
 /// <summary>
 /// A game's reflection templates: every RflClass with members, offsets and enums, the gedit object types with their
-/// spawner classes, the component types, the known <c>.rfl</c> file → root class map and the REF2 resource types with a
+/// spawner classes, the component types, the known <c>.rfl</c> file → root class map and the resource types with a
 /// fixed root class. Built from a compact text (see <see cref="Parse"/>). Immutable, so one instance can be shared by any number of threads.
 /// </summary>
 public sealed class RflTemplates
@@ -532,7 +533,7 @@ public sealed class RflTemplates
 	public IReadOnlyList<RflObjectType> ObjectTypes => objectTypes;
 	public IReadOnlyList<RflComponentType> ComponentTypes => componentTypes;
 
-	/// <summary>REF2 resource types whose files always hold one root class (<c>.gismod</c>, <c>.gismop</c>, <c>.occ</c>).</summary>
+	/// <summary>Resource types whose files always hold one root class (<c>.gismod</c>, <c>.gismop</c>, <c>.occ</c>).</summary>
 	public IReadOnlyList<RflResourceType> ResourceTypes => resourceTypes;
 
 	/// <summary>Known <c>.rfl</c> files: <c>&lt;archive key&gt;:&lt;file name&gt;</c> → root class name.</summary>
@@ -577,7 +578,7 @@ public sealed class RflTemplates
 	}
 
 	/// <summary>
-	/// The fixed root class of a REF2 resource type, looked up by PAC resource type (e.g. <c>ResGismoConfigPlan</c>) or,
+	/// The fixed root class of a resource type, looked up by PAC resource type (e.g. <c>ResGismoConfigPlan</c>) or,
 	/// when that is null or unknown, by the extension of <paramref name="fileName"/> (e.g. <c>x.gismop</c>); null for
 	/// <c>.rfl</c> and anything else without a fixed class.
 	/// </summary>
@@ -597,11 +598,21 @@ public sealed class RflTemplates
 		return null;
 	}
 
+	/// <summary>The template text as a generated file holds it: raw deflate in base64, cut into pieces.</summary>
+	public static string Unpack( string[] packed )
+	{
+		var deflated = Convert.FromBase64String( string.Concat( packed ) );
+		using var inflater = new DeflateStream( new MemoryStream( deflated ), CompressionMode.Decompress );
+		using var text = new MemoryStream( deflated.Length * 6 );
+		inflater.CopyTo( text );
+		return System.Text.Encoding.UTF8.GetString( text.GetBuffer(), 0, (int)text.Length );
+	}
+
 	/// <summary>
 	/// Parses the template text. One record per line, TAB-separated fields, escapes <c>\\ \t \n \r</c>:
 	/// <c>HE2RFL 1 game exe</c> header; <c>T</c> type ids; <c>C</c> class, followed by its <c>E</c> enums (each followed
 	/// by <c>V</c> values) and <c>M</c> members (each followed by <c>R</c> range, <c>U</c> UI and <c>D</c> display-index
-	/// attributes); <c>O</c> object types; <c>P</c> component types; <c>F</c> known .rfl files; <c>X</c> REF2 resource
+	/// attributes); <c>O</c> object types; <c>P</c> component types; <c>F</c> known .rfl files; <c>X</c> resource
 	/// types with a fixed root class. The generator script's docstring lists every field. <paramref name="textHash"/> is
 	/// kept as <see cref="TextHash"/>. Throws <see cref="InvalidDataException"/> for malformed text.
 	/// </summary>

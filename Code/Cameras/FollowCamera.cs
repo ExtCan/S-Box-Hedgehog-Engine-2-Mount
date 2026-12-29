@@ -23,9 +23,23 @@ public sealed class FollowCamera : StageCamera
 	CameraArm arm;
 	bool started;
 
-	/// <summary>The player's own settings: distance (inside the game's limits for it) and how fast the stick turns, 0 to 1.</summary>
-	public float DistanceScale { get; set; } = 1;
+	/// <summary>
+	/// The game's option "Camera Distance", 0 to 1. The distance in its file is for the middle of it: at the far end it is the
+	/// one nearly every camera of this kind that a stage places has, and the one a boost starts from.
+	/// </summary>
+	public float DistanceOption { get; set; } = 1;
+
+	/// <summary>How fast the stick turns it, 0 to 1, and whether it comes round behind the player by itself.</summary>
 	public float TurnSpeed { get; set; } = 0.5f;
+	public bool Corrects { get; set; } = true;
+
+	public override bool AvoidsWalls => true;
+
+	/// <summary>Brings the camera back behind the player.</summary>
+	public void Reset() => (resetting, returning) = (true, default);
+
+	bool resetting;
+	CameraSpring returning;
 
 	public FollowCamera( Func<CameraMode, FollowSettings> settings ) => settingsOf = settings;
 
@@ -36,14 +50,18 @@ public sealed class FollowCamera : StageCamera
 		up = BaseUp( player, settings["common.downDirectionDotThreshold"] );
 		var back = CameraMath.Normal( CameraMath.Flat( from?.Direction ?? -player.Facing, up ), CameraMath.Normal( CameraMath.Flat( -player.Facing, up ), CameraMath.Beside( up ) ) );
 		direction = CameraMath.Rotate( back, Vector3.Cross( back, up ), settings.Angle( "common.elevationOffset" ) );
-		distance = new CameraSpring( settings["common.distance"] * Scale );
-		height = new CameraSpring( settings["common.targetUpOffset"] );
+		distance = new CameraSpring( settings["common.distance"] * Scale * Zoom );
+		height = new CameraSpring( settings["common.targetUpOffset"] * HeightScale );
+		resetting = false;
 		(front, panning, delay, turning, handsOff, battleHands, arm) = (default, default, new CameraSpring3( player.Position ), Vector2.Zero, 0, 0, default);
 		rod = back;
 		started = true;
 	}
 
-	float Scale => settings.Flag( "option.bIsActiveOption" ) ? CameraMath.Clamp( DistanceScale, settings["option.minDistanceScale"], settings["option.maxDistanceScale"] ) : 1;
+	/// <summary>What the option makes of the distance and of the height of the point looked at. One a stage places keeps to its own numbers.</summary>
+	float Scale => Option( "option.minDistanceScale", "option.maxDistanceScale" );
+	float HeightScale => Option( "option.minTargetUpOffsetScale", "option.maxTargetUpOffsetScale" );
+	float Option( string least, string most ) => Source is null && settings.Flag( "option.bIsActiveOption" ) ? CameraMath.Lerp( settings[least], settings[most], DistanceOption ) : 1;
 
 	public override CameraPose Step( in CameraPlayer player, float dt, CameraScene scene )
 	{
@@ -84,12 +102,13 @@ public sealed class FollowCamera : StageCamera
 				if ( state == CameraState.Battle ) stiffness = s["battle.distanceSuspensionK"];
 				break;
 		}
-		distance.Step( wanted, stiffness, dt );
+		distance.Step( wanted * Zoom, stiffness, dt );
 
 		// Height of the point looked at, lower the closer the camera is.
 		float raised = state == CameraState.Battle ? s["battle.targetMaxUpOffset"] : s[Of( "targetUpOffset" )];
 		float most = CameraMath.Lerp( s["common.targetMinUpOffsetLimit"], s["common.targetMaxUpOffsetLimit"],
 			CameraMath.Fraction( distance.Value, s["common.targetMinUpOffsetLimitDistance"], s["common.targetMaxUpOffsetLimitDistance"] ) );
+		if ( state == CameraState.Normal ) raised *= HeightScale;
 		height.Step( MathF.Min( raised, most ), state is CameraState.Dash or CameraState.Battle ? s[Of( "targetOffsetSuspensionK" )] : s["common.targetOffsetSuspensionK"], dt );
 
 		Turn( player, state, dt );
@@ -98,7 +117,7 @@ public sealed class FollowCamera : StageCamera
 		front.Step( state == CameraState.Battle ? s["battle.targetFrontOffset"] : 0, s["battle.targetOffsetSuspensionK"], dt );
 		if ( player.Opponent is { } opponent ) target += CameraMath.Normal( CameraMath.Flat( opponent - player.Position, up ), Vector3.Zero ) * front.Value;
 
-		var pose = CameraPose.Around( target, direction, distance.Value, s.Angle( "common.fovy" ) );
+		var pose = CameraPose.Around( target, direction, distance.Value, s.View );
 		pose.Up = up;
 		arm.Step( ref pose, player, scene.World, dt );
 		return pose;
@@ -122,6 +141,7 @@ public sealed class FollowCamera : StageCamera
 		float most = CameraMath.Lerp( s["option.minManualRotationSpeed"], s["option.maxManualRotationSpeed"], TurnSpeed ) * CameraMath.Degrees;
 		bool free = !s.Flag( "common.disableRotationControl" );
 		bool byHand = free && (player.Stick.LengthSquared() > 0.01f || player.Mouse != Vector2.Zero);
+		if ( byHand ) resetting = false;
 		if ( byHand ) (turning, brake, handsOff, battleHands) = (player.Stick * most, 0, s["common.autocontrolDisabledTime"], s["battle.manualControlTime"]);
 		else
 		{
@@ -175,7 +195,17 @@ public sealed class FollowCamera : StageCamera
 				}
 			}
 		}
-		else if ( handsOff <= 0 && moving )
+		else if ( resetting )
+		{
+			float behind = CameraMath.AngleAbout( up, direction, -player.Facing ), rest = s.Angle( "common.elevationOffset" ) - elevation;
+			returning.Value = 0;
+			float done = returning.Step( behind, s["common.resetSuspensionK"], dt );
+			azimuth += done;
+			if ( MathF.Abs( behind ) > 1e-3f ) elevation += rest * CameraMath.Clamp( done / behind, 0, 1 );
+			else elevation += rest * CameraMath.RateWeight( s["common.elevationDownSensitivity"], dt );
+			if ( MathF.Abs( behind - done ) < 0.01f ) (resetting, handsOff) = (false, 0);
+		}
+		else if ( handsOff <= 0 && moving && Corrects )
 		{
 			var wanted = fast ? -going : rod;
 			if ( CameraMath.Flat( wanted, up ).LengthSquared() > 0.01f )

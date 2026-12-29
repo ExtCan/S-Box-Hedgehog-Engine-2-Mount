@@ -22,7 +22,9 @@ struct Inherited
 sealed class ParticleState
 {
 	public float Age, Lifetime, Motion;
-	public Vector3 Position, Previous, Velocity, Origin, FirstDirection;
+	public Vector3 Position, Previous, Velocity, Origin;
+	/// <summary>Where it goes, or went when it was last fast enough to tell. One that never moved points along y.</summary>
+	public Vector3 Way;
 	public Vector3 Rotation, Spin, Size, Scale;
 	public uint Seed;
 	public int LastPush;
@@ -360,7 +362,8 @@ sealed class EmitterState
 		}
 		p.Velocity = Vector3.TransformNormal( velocity * (1 + e.InitialVelocityJitter * random.Signed()), emission );
 		if ( Inherited.Link is { Velocity: not 0 } moving ) p.Velocity += Vector3.TransformNormal( Inherited.Velocity * moving.Velocity, drawInverse );
-		p.FirstDirection = EmissionPoint.Unit( p.Velocity, Vector3.TransformNormal( place.Normal, emission ) );
+		// The flame of a jet and the body of a spear stand still in what carries them: they lie along the emitter's own y
+		p.Way = p.Velocity.LengthSquared() < 1e-8f ? Vector3.UnitY : Vector3.Normalize( p.Velocity );
 		p.Motion = 1 + e.VelocityJitter * random.Next();
 
 		p.Lifetime = (d.Flags & 0x1000) != 0 && !Playing.EndsItself ? -1 : Spread( d.Lifetime, random.Next() );   // -1: as long as the effect
@@ -554,6 +557,9 @@ sealed class EmitterState
 		{
 			if ( (d.Flags & 0x2000) == 0 ) EffectForces.Apply( this, p, frames, ref opacity, ref scale );
 			p.Position += p.Velocity * (frames * p.Motion);
+			// Below 1 cm in a sixtieth of a second it keeps the direction it had
+			var way = p.Position - p.Previous;
+			if ( way.LengthSquared() >= 1e-4f * frames * frames && way != default ) p.Way = Vector3.Normalize( way );
 		}
 		p.Extent = size * scale;
 		if ( d.DistanceScaleMultiplier != 1 && d.DistanceScaleMax > d.DistanceScaleMin )
@@ -617,8 +623,8 @@ sealed class EmitterState
 	/// <summary>The direction a particle's y axis is aligned with, in the space it moves in.</summary>
 	public Vector3 Direction( ParticleState p, int kind, int index ) => kind switch
 	{
-		1 => EmissionPoint.Unit( p.Position - p.Previous, p.FirstDirection ),
-		2 => EmissionPoint.Unit( p.Position - emission.Translation, p.FirstDirection ),
+		1 => p.Way,
+		2 => EmissionPoint.Unit( p.Position - emission.Translation, p.Way ),
 		3 => EmissionPoint.Unit( new Vector3( emission.M31, emission.M32, emission.M33 ), Vector3.UnitZ ),
 		4 or 5 when Particles.Count > 1 => EmissionPoint.Unit( index + 1 < Particles.Count ? Particles[index + 1].Position - p.Position : p.Position - Particles[index - 1].Position, Vector3.UnitY ),
 		_ => Vector3.UnitY,
@@ -637,6 +643,8 @@ sealed class PlayingEffect
 	/// <summary>Where the effect plays, in the game's space.</summary>
 	public Matrix Root = Matrix.Identity;
 	public Vector3 Camera;
+	/// <summary>A point of the ground under the effect and which way it faces, in the game's space. Null where there is none.</summary>
+	public (Vector3 Point, Vector3 Normal)? Ground;
 	/// <summary>Height on screen of something a metre high and a metre away.</summary>
 	public float PixelsPerMetre = 1300;
 	public float Step;

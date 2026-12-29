@@ -65,6 +65,8 @@ public sealed class EggGunner : HedgehogEnemy
 			var from = Motion.Bone( muzzle ).Position;
 			if ( Has( state ) ) Motion.SetState( state, true );
 			Fire( name, from, TargetAt - from, Target );
+			// The rocket's flash belongs to its motion
+			if ( name == "vulcan" ) Burst( $"ef_en_{Info.Short}_vlc_shot01", from, Rotation.LookAt( TargetAt - from ) * Nose.X.Ahead() );
 			Say( cue );
 			yield return Stay( P.Number( block + ".rapidFireIntervalTime" ), Turning );
 		}
@@ -77,13 +79,13 @@ public sealed class EggGunner : HedgehogEnemy
 	{
 		if ( name == "vulcan" ) return new()
 		{
-			Speed = P.Number( "vulcanParam.speed" ), Life = P.Number( "vulcanParam.lifeTime" ), Trail = $"ef_en_{Info.Short}_vlc_bullet01", HitEffect = $"ef_en_{Info.Short}_vlc_bullet_hit01", HitSound = "enm_egggunner_vulcan_hit",
+			Speed = P.Number( "vulcanParam.speed" ), Life = P.Number( "vulcanParam.lifeTime" ), Trail = $"ef_en_{Info.Short}_vlc_bullet01", TrailNose = Nose.MinusX, HitEffect = $"ef_en_{Info.Short}_vlc_bullet_hit01", HitSound = "enm_egggunner_vulcan_hit",
 		};
 		var guide = $"guidedRocketParams[{P.Text( "rocketParam.guideStrength" ) switch { "MIDDLE" => 1, "HIGH" => 2, _ => 0 }}]";
 		return new()
 		{
 			Speed = Config.Number( guide + ".speed", 5 ), Life = Config.Number( guide + ".lifeTime", 10 ), Seek = Config.Number( guide + ".searchDistance" ), Cone = Config.Number( guide + ".horzLimitDegree" ),
-			Turn = Config.Number( guide + ".horzLimitDegree" ), Model = Info.Extra.FirstOrDefault(), Trail = $"ef_en_{Info.Short}_rkt_rocket01", HitEffect = $"ef_en_{Info.Short}_rkt_rocket_hit01", HitSound = "enm_egggunner_missile_hit",
+			Turn = Config.Number( guide + ".horzLimitDegree" ), Model = Info.Extra.FirstOrDefault(), ModelNose = Info.Short == "eggstinger" ? Nose.X : Nose.Z, Trail = $"ef_en_{Info.Short}_rkt_rocket01", HitEffect = $"ef_en_{Info.Short}_rkt_rocket_hit01", HitSound = "enm_egggunner_missile_hit",
 		};
 	}
 

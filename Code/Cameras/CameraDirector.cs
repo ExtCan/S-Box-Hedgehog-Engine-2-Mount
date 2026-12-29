@@ -27,7 +27,7 @@ public sealed class CameraDirector
 
 	readonly CameraSettings settings;
 	readonly CameraScene scene;
-	readonly List<CameraSwitch> switches = new();
+	readonly List<CameraSwitch> switches = new(), arrived = new();
 	readonly Dictionary<Guid, CameraSwitch> byId = new();
 	readonly Dictionary<CameraSwitch, long> entered = new();
 	readonly List<Layer> layers = new();
@@ -63,6 +63,9 @@ public sealed class CameraDirector
 
 	/// <summary>The switch that has it, or null when the camera behind the player or a move has.</summary>
 	public CameraSwitch Winner => winner;
+
+	/// <summary>How many times as far off as in the game the player wants the camera, in every camera that hangs on them.</summary>
+	public float Zoom { get; set; } = 1;
 
 	/// <summary>Lets the player look about in volumes that allow it: those then don't take the picture.</summary>
 	public bool FreeMode { get; set; }
@@ -140,8 +143,12 @@ public sealed class CameraDirector
 		{
 			bool was = gate.IsOn;
 			gate.Step( player, last ?? player.Position, dt );
-			if ( gate.IsOn && !was ) entered[gate] = ++order;
+			if ( gate.IsOn && !was ) arrived.Add( gate );
 		}
+		// In several at once, as where a stage begins: the smallest counts as the last one, or the shot of one place would lose to
+		// the camera of the whole area.
+		foreach ( var gate in arrived.OrderByDescending( g => g.Shape?.Room ?? 0 ) ) entered[gate] = ++order;
+		arrived.Clear();
 		foreach ( var trigger in triggers ) trigger.Step( last ?? player.Position, player.Position, dt, shakes );
 		last = player.Position;
 
@@ -196,10 +203,27 @@ public sealed class CameraDirector
 	CameraPose Pose( StageCamera camera, in CameraPlayer player, float dt )
 	{
 		if ( poses.TryGetValue( camera, out var pose ) ) return pose;
+		camera.Zoom = Zoom;
 		pose = camera.Step( player, dt, scene );
+		if ( Zoom > 1 && camera.Hangs && !camera.AvoidsWalls ) KeepClear( ref pose, dt );
 		// Shots of moves don't say how wide they are: they keep the player's normal view.
-		if ( pose.FieldOfView <= 0 ) pose.FieldOfView = settings.Follow( player.Mode ).Angle( "common.fovy" );
+		if ( pose.FieldOfView <= 0 ) pose.FieldOfView = settings.Follow( player.Mode ).View;
 		return poses[camera] = pose;
+	}
+
+	float room = 1;
+
+	/// <summary>
+	/// Where the game puts a camera there is nothing in its way. Farther out than that there may be a wall: it stays before it.
+	/// </summary>
+	void KeepClear( ref CameraPose pose, float dt )
+	{
+		float near = pose.Distance / Zoom;
+		var eye = pose.Eye;
+		float free = scene.World is { } world ? world.Sweep( pose.Target + pose.Direction * near, eye, 0.3f ) : 1;
+		// In at once, or the picture would be in the wall; out slowly.
+		room = free < room ? free : room + (free - room) * CameraMath.RateWeight( 4, dt );
+		pose.Distance = CameraMath.Lerp( near, pose.Distance, room );
 	}
 
 	void Take( StageCamera camera, float ease, CameraBlend kind, bool collides, in CameraPlayer player )
@@ -207,6 +231,7 @@ public sealed class CameraDirector
 		bool running = false;
 		foreach ( var layer in layers ) running |= layer.Camera == camera;
 		// A camera that is still part of the blend goes on from where it is.
+		camera.Zoom = Zoom;
 		if ( !running ) camera.Start( player, shown );
 		if ( ease <= 0 )
 		{

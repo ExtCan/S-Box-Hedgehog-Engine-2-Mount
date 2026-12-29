@@ -113,6 +113,7 @@ public static class CuePan
 /// Renders a cue to one PCM clip, for places that want a plain sound file. One voice keeps its decoded samples and loop
 /// points; layers are mixed with their relative volumes, start times and pans. The cue's overall volume is left out (a
 /// clip is as loud as its loudest layer), and so are random volume and pitch: those belong to one play, see <see cref="CuePlan"/>.
+/// Fades over time are in it, glides of the pitch are not.
 /// </summary>
 public static class CueMix
 {
@@ -165,11 +166,29 @@ public static class CueMix
 	}
 
 	static bool Simple( CuePlanVoice v ) => v.StartMs == 0 && v.SeekMs == 0 && v.StopAtMs < 0 && v.RepeatPeriodMs == 0
-		&& (v.PanAngle == 0 || v.Channels > 1) && v.SampleRate * v.PitchRatio < 100000;
+		&& (v.PanAngle == 0 || v.Channels > 1) && v.SampleRate * v.PitchRatio < 100000 && !Fades( v );
+
+	static bool Fades( CuePlanVoice v )
+	{
+		foreach ( var t in v.Timed )
+			foreach ( var g in t.Aisac.Graphs )
+				if ( g.Type == AcbGraph.TypeVolume ) return true;
+		return false;
+	}
+
+	/// <summary>When the last fade of a voice is over, in milliseconds after it starts. Those of an endless block go round with it.</summary>
+	static double FadedMs( CuePlanVoice v )
+	{
+		double end = 0;
+		foreach ( var t in v.Timed )
+			foreach ( var g in t.Aisac.Graphs )
+				if ( g.Type == AcbGraph.TypeVolume && g.Controls.Count > 0 && !t.Repeats ) end = Math.Max( end, t.StartMs + Math.Min( g.Controls[^1], t.LengthMs ) - v.StartMs );
+		return end;
+	}
 
 	static CueClip Single( CuePlanVoice v, ulong key )
 	{
-		var wave = v.Sheet.DecodeWaveform( v.WaveformIndex, key, stopAtLoopEnd: true );
+		var wave = v.Decode( key, stopAtLoopEnd: true );
 		return new CueClip
 		{
 			Samples = CuePan.ToStereo( wave.Samples, wave.Channels ),
@@ -192,7 +211,8 @@ public static class CueMix
 		public double Seek;         // source frame the voice starts at
 		public double Start, Stop;  // output frames; Stop = infinity when nothing ends it
 		public double Period;       // output frames between repeats, 0 = none
-		public double Fade;         // output frames until the envelope stays put
+		public double Fade;         // output frames until the envelope and the fades stay put
+		public bool Fades;
 		public int Repeats;         // extra plays, -1 = endless
 		public float Left, Right;
 		public double Length => Loops ? double.PositiveInfinity : (Frames - Seek) / Step;
@@ -218,7 +238,7 @@ public static class CueMix
 		bool stereo = false, endless = false;
 		foreach ( var v in voices )
 		{
-			var wave = v.Sheet.DecodeWaveform( v.WaveformIndex, key, stopAtLoopEnd: true );
+			var wave = v.Decode( key, stopAtLoopEnd: true );
 			var (left, right) = wave.Channels == 1 ? CuePan.Mono( v.PanAngle ) : (1f, 1f);
 			float gain = v.Gain / loudest;
 			var layer = new Layer
@@ -235,7 +255,8 @@ public static class CueMix
 				Start = v.StartMs / 1000.0 * rate,
 				Stop = v.StopAtMs >= 0 ? v.StopAtMs / 1000.0 * rate : double.PositiveInfinity,
 				Period = v.RepeatPeriodMs / 1000.0 * rate,
-				Fade = wave.Loops ? (v.Envelope?.SettleMs ?? 0) / 1000.0 * rate : 0,
+				Fade = Math.Max( wave.Loops ? v.Envelope?.SettleMs ?? 0 : 0, FadedMs( v ) ) / 1000.0 * rate,
+				Fades = Fades( v ),
 				Repeats = v.RepeatPeriodMs > 0 ? v.RepeatCount : 0,
 				Left = left * gain,
 				Right = right * gain,
@@ -314,6 +335,7 @@ public static class CueMix
 				double at = l.Seek + age * l.Step;
 				if ( l.Loops && at >= l.LoopEnd ) at = l.LoopStart + (at - l.LoopStart) % (l.LoopEnd - l.LoopStart);
 				float gain = envelope?.GainAt( age * perMs ) ?? 1;
+				if ( l.Fades ) gain *= l.Voice.TimedAt( (i + shift) * perMs ).Volume;
 				if ( !double.IsPositiveInfinity( l.Stop ) ) gain *= (float)Math.Min( 1, (l.Stop - shift - i) * perMs / release ); // ends at its stop time, not in a click
 				if ( fade.Length > 0 && i >= fade.At )
 				{

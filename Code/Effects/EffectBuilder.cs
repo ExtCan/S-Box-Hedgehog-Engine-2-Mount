@@ -126,7 +126,7 @@ sealed class EffectBuilder
 				case ParticleType.PointLight: AddLights( emitter ); break;
 				case ParticleType.Stripe: AddTrails( emitter ); break;
 				case ParticleType.StripeOfParticles: AddChain( emitter ); break;
-				case ParticleType.Plane or ParticleType.Billboard or ParticleType.Quad: AddSprites( emitter ); break;
+				case ParticleType.Plane or ParticleType.Billboard or ParticleType.Quad: AddSprites( emitter, effect.Ground ); break;
 			}
 			if ( nearness > 0 ) Drawn.Add( (emitter.Definition, nearness * effect.PixelsPerMetre) );
 		}
@@ -151,7 +151,7 @@ sealed class EffectBuilder
 
 	// ---- Sprites and meshes
 
-	void AddSprites( EmitterState emitter )
+	void AddSprites( EmitterState emitter, (HeVector Point, HeVector Normal)? floor )
 	{
 		var d = emitter.Definition;
 		var settings = d.Particle;
@@ -203,6 +203,17 @@ sealed class EffectBuilder
 				var ax = new HeVector( own.M11, own.M12, own.M13 ) * size.X;
 				var ay = new HeVector( own.M21, own.M22, own.M23 ) * size.Y;
 				var az = new HeVector( own.M31, own.M32, own.M33 ) * size.Z;
+				if ( d.IsOnGround )
+				{
+					var up = EmissionPoint.Unit( ay, HeVector.UnitY );
+					if ( floor is not { } ground || HeVector.Dot( up, ground.Normal ) is var facing && facing < 0.3f ) continue;
+					float far = HeVector.Dot( ground.Point - at, ground.Normal ) / facing;
+					// Not everything is placed to the inch here: within a metre the ground counts as reached
+					if ( MathF.Abs( far ) > Math.Max( size.Y / 2, 1 ) ) continue;
+					centre = He2Space.Position( at + up * far );
+					ax -= up * (HeVector.Dot( ax, ground.Normal ) / facing);
+					az -= up * (HeVector.Dot( az, ground.Normal ) / facing);
+				}
 				if ( lies ) (ay, az) = (az, -ay);
 				if ( facesCamera )
 				{
@@ -223,7 +234,8 @@ sealed class EffectBuilder
 
 			record.Centre = new Vector4( centre, mode );
 			record.X = new Vector4( x, d.Row );
-			record.Y = new Vector4( y, settings.DepthOffset * He2Space.Scale );
+			// A mark on the ground is drawn a little nearer than it is, or bumps of the ground would come through
+			record.Y = new Vector4( y, (d.IsMark ? Math.Clamp( size.X * 0.01f, 0.05f, 0.5f ) : settings.DepthOffset) * He2Space.Scale );
 			record.Z = new Vector4( z, 0 );
 			Fill( ref record, emitter, p, p.Color1, p.Color2, p.Color3, p.Color4 );
 			int number = AddRecord( record );

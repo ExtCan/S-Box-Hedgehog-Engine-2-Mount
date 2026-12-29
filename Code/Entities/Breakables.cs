@@ -12,6 +12,10 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 {
 	/// <summary>Mount path of the model whose pieces fly.</summary>
 	[Property] public string Pieces { get; set; }
+
+	/// <summary>The part of the object that shows this model; the pieces begin where they are on it.</summary>
+	[Property] public GameObject Whole { get; set; }
+
 	[Property] public string Cue { get; set; }
 
 	/// <summary>Damage it takes; the game's own attacks do 10 and more.</summary>
@@ -22,6 +26,12 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 
 	/// <summary>Seconds after someone steps on it; not above zero: never.</summary>
 	[Property] public float OnStep { get; set; }
+
+	/// <summary>
+	/// Seconds until it breaks after another object said "on"; below zero that doesn't break it. Such a one breaks at once when
+	/// it hears "off".
+	/// </summary>
+	[Property] public float OnSignal { get; set; } = -1;
 
 	/// <summary>Speed in units per second at which something thrown breaks it.</summary>
 	[Property] public float ImpactSpeed { get; set; } = 5 * He2Space.Scale;
@@ -72,10 +82,17 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 
 	public override void Signal( StageSignal signal )
 	{
-		if ( signal == StageSignal.Finish || signal == StageSignal.On && OnStep > 0 ) breakAt = Time.Now + (signal == StageSignal.On ? P.Number( "waitlTimeEvent" ) : 0);
+		if ( Broken || signal != StageSignal.Finish && OnSignal < 0 ) return;
+		// One that is already giving way because someone stands on it keeps to that, unless it is to go at once.
+		if ( signal != StageSignal.On ) breakAt = Time.Now;
+		else if ( float.IsPositiveInfinity( breakAt ) ) breakAt = Time.Now + OnSignal;
 	}
 
-	protected override void Begin() => whole = Health;
+	protected override void Begin()
+	{
+		whole = Health;
+		_ = Preload();
+	}
 
 	protected override void OnFixedUpdate()
 	{
@@ -98,36 +115,45 @@ public sealed class BreakableGimmick : StageGimmick, Component.IDamageable, Comp
 		_ = Burst( from );
 		Show( false );
 		Fire();
-		Fire( "associativeObjects" );
+		// The next ones of a row of scaffolds, which fall with this one.
+		var events = StageEvents.Get( Scene );
+		for ( int i = 0, n = P.Count( "associativeObjects" ); i < n; i++ )
+			if ( P.Ids( $"associativeObjects[{i}].objectIds" ).ToList() is { Count: > 0 } next ) events.Send( next, StageSignal.Off, P.Number( $"associativeObjects[{i}].delayTime" ) );
 	}
 
 	async Task Burst( Vector3 from )
 	{
-		if ( string.IsNullOrEmpty( Pieces ) ) return;
-		var stem = Pieces.Replace( ".vmdl", "" );
-		var place = WorldTransform;
-		var mount = Sandbox.Mounting.Directory.Get( "shadowgenerations" );
-		// Scaffolds come in several heights and bridges in several kinds; those share one set of pieces, named without that part.
-		int cut = stem.LastIndexOf( '_' );
-		var last = stem[(cut + 1)..];
-		if ( mount?.GetByPath( $"{stem}_brkA.vmdl" ) is null && cut > 0 && last.Length > 1 && char.IsDigit( last[0] ) ) stem = stem[..cut];
-		stem += "_brk";
-		for ( char letter = 'A'; letter <= 'Z'; letter++ )
+		if ( string.IsNullOrEmpty( Pieces ) || Mount is not { } mount ) return;
+		var (scene, place) = (Scene, (Whole.IsValid() ? Whole : GameObject).WorldTransform);
+		var (life, weight, push) = (MathF.Max( PieceLife, 1 ), PieceGravity * M, PieceImpulse * 10 * M);
+		var pieces = new List<(Model Model, Transform Place)>();
+		foreach ( var piece in Wreckage.Of( mount, Pieces ) )
+			if ( mount.GetByPath( piece.Model ) is { } loader && await loader.GetOrCreate() is Model model ) pieces.Add( (model, place.ToWorld( piece.Place )) );
+		await GameTask.MainThread();
+		if ( !scene.IsValid() ) return;
+		foreach ( var (model, at) in pieces )
 		{
-			if ( mount?.GetByPath( $"{stem}{letter}.vmdl" ) is not { } loader || await loader.GetOrCreate() is not Model model ) break;
-			if ( !this.IsValid() ) return;
-			var go = new GameObject( Scene, true, System.IO.Path.GetFileName( stem ) + letter );
+			var go = new GameObject( scene, true, "Piece" );
 			go.Flags |= GameObjectFlags.NotSaved;
-			go.WorldTransform = place;
+			go.WorldTransform = at;
 			go.Tags.Add( "debris" );
 			go.AddComponent<ModelRenderer>().Model = model;
 			go.AddComponent<ModelCollider>().Model = model;
-			go.AddComponent<StageDebris>().Life = MathF.Max( PieceLife, 1 );
+			go.AddComponent<StageDebris>().Life = life;
 			var body = go.AddComponent<Rigidbody>();
-			body.GravityScale = PieceGravity * M / MathF.Max( Scene.PhysicsWorld.Gravity.Length, 1 );
-			var away = (place.PointToWorld( model.Bounds.Center ) - from).Normal;
-			body.Velocity = (away + Vector3.Up * 0.5f) * PieceImpulse * 10 * M;
+			body.GravityScale = weight / MathF.Max( scene.PhysicsWorld.Gravity.Length, 1 );
+			var away = (at.PointToWorld( model.Bounds.Center ) - from).Normal;
+			body.Velocity = (away + Vector3.Up * 0.5f) * push;
 			body.AngularVelocity = Vector3.Random * 6;
 		}
+	}
+
+	/// <summary>Reads the pieces while there is time, so that it bursts at once.</summary>
+	async Task Preload()
+	{
+		if ( string.IsNullOrEmpty( Pieces ) || Mount is not { } mount ) return;
+		var model = Pieces;
+		foreach ( var path in (await GameTask.RunInThreadAsync( () => Wreckage.Of( mount, model ) )).Select( p => p.Model ).Distinct() )
+			if ( mount.GetByPath( path ) is { } loader ) await loader.GetOrCreate();
 	}
 }

@@ -24,7 +24,7 @@ public static class He2Effects
 	public static HedgehogEffect PlayOn( GameObject target, He2Mount host, PacArchive near, string name, Transform? offset = null, Color? tint = null )
 	{
 		var effect = Make( host, near, name, tint );
-		effect.GameObject.SetParent( target, false );
+		BelongsTo( effect, target );
 		effect.LocalTransform = offset ?? Transform.Zero;
 		effect.GameObject.Enabled = true;
 		return effect;
@@ -35,7 +35,7 @@ public static class He2Effects
 	public static HedgehogEffect PlayOnBone( SkinnedModelRenderer body, string bone, He2Mount host, PacArchive near, string name, Transform? offset = null, float followSeconds = -1, Color? tint = null )
 	{
 		var effect = Make( host, near, name, tint );
-		effect.GameObject.SetParent( body.GameObject, false );
+		BelongsTo( effect, body.GameObject );
 		effect.Body = body;
 		effect.Bone = bone;
 		effect.Offset = offset ?? Transform.Zero;
@@ -71,6 +71,16 @@ public static class He2Effects
 
 	/// <summary>True when the game has an effect of this name.</summary>
 	public static bool Exists( He2Mount host, PacArchive near, string name ) => host.Library?.Resolve( near, name, "cemt" ) is not null;
+
+	/// <summary>
+	/// It goes when its object goes, not before. The sandbox's clean-up takes away what was added to the objects of a map since it
+	/// opened, but leaves the engine's hidden helpers alone: a stage's torches would go out.
+	/// </summary>
+	static void BelongsTo( HedgehogEffect effect, GameObject target )
+	{
+		effect.GameObject.SetParent( target, false );
+		effect.GameObject.Flags |= GameObjectFlags.Hidden;
+	}
 
 	static HedgehogEffect Make( He2Mount host, PacArchive near, string name, Color? tint )
 	{

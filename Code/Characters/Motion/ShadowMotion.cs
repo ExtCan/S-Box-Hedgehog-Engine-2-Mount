@@ -10,6 +10,10 @@ public enum MoveState
 	Stand, Run, Brake, QuickTurn, Squat, Slide, Slip, Spin, Step, Drift,
 	Jump, DoubleJump, Fall, WallLeave, AirBoost, JumpDash, Homing, Bounce, Stomp, StompLand,
 	WallCling, WallJump, WallRun, Grind, RailHop, Ride, Launched, Damage, Dead,
+	/// <summary>Only the players of Sonic Frontiers.</summary>
+	SpinCharge, SpinDash,
+	/// <summary>By the hands from something that carries him.</summary>
+	Hang,
 }
 
 /// <summary>
@@ -28,8 +32,8 @@ public sealed partial class ShadowMotion
 	const float SlopeGravity = 10;
 	/// <summary>How fast he straightens up to the ground, radians per second (from the game's program); a jump is quicker.</summary>
 	const float UpTurn = 4 * MathF.PI, UpTurnJump = 10 * MathF.PI;
-	/// <summary>Cosine of 50°, the most the ground may bend in one step (common.movableMaxSlope).</summary>
-	readonly float maxBend;
+	/// <summary>Cosine of the most the ground may bend in one step (common.movableMaxSlope): 50° for Shadow, 70° on Sonic's islands.</summary>
+	float maxBend;
 
 	// Estimated: these are in the part of the exe that can't be read.
 	/// <summary>How far below him the ground may drop away in one step.</summary>
@@ -72,7 +76,11 @@ public sealed partial class ShadowMotion
 	public ShadowRules Rules
 	{
 		get => rules;
-		set => rules = value ?? throw new ArgumentNullException( nameof( value ) );
+		set
+		{
+			rules = value ?? throw new ArgumentNullException( nameof( value ) );
+			maxBend = MathF.Cos( rules.Common.MovableMaxSlope * ToRadians );
+		}
 	}
 
 	/// <summary>The line of a side-view section he is kept on, or null in the open.</summary>
@@ -99,7 +107,7 @@ public sealed partial class ShadowMotion
 	/// <summary>True while stage objects are in charge of him.</summary>
 	public bool OutOfControl => noControl > 0;
 	/// <summary>He hurts what he touches.</summary>
-	public bool Attacking => State is MoveState.Homing or MoveState.JumpDash or MoveState.Stomp or MoveState.Slide or MoveState.Spin
+	public bool Attacking => State is MoveState.Homing or MoveState.JumpDash or MoveState.Stomp or MoveState.Slide or MoveState.Spin or MoveState.SpinDash
 		|| State is MoveState.Jump or MoveState.DoubleJump && StateTime >= rules.Jump.PreActionTime
 		|| State == MoveState.AirBoost && StateTime < rules.AirBoost.AttackTime || Boosting && Grounded;
 
@@ -117,9 +125,10 @@ public sealed partial class ShadowMotion
 		centre = position + up * (Radius + Skin);
 		heading = Unit( Flat( facing, up ), Vector3.UnitZ );
 		Velocity = Vector3.Zero;
-		noControl = 0;
-		Boosting = Grounded = touchedWall = ignoreSlope = false;
-		rail = null;
+		noControl = railRest = 0;
+		Boosting = Grounded = touchedWall = ignoreSlope = pushed = false;
+		// The rail he jumped off before he fell out of the stage may be the one it begins on.
+		rail = leftRail = null;
 		RefreshAir();
 		var was = State;
 		Enter( MoveState.Fall );
@@ -152,6 +161,7 @@ public sealed partial class ShadowMotion
 		sinceGround = Grounded ? 0 : sinceGround + dt;
 		sinceLanding = Grounded ? sinceLanding + dt : 0;
 		steepTime = !Grounded && touchedWall && TooSteep( wall ) ? steepTime + dt : 0;
+		pressTime = PressesWall() ? pressTime + dt : 0;
 		touchedWall = false;
 		SqueezeOut();
 		StepBoost( dt );
@@ -196,8 +206,11 @@ public sealed partial class ShadowMotion
 			case MoveState.RailHop: StepRailHop( dt ); break;
 			case MoveState.Ride: StepRide( dt ); break;
 			case MoveState.Launched: StepLaunched( dt ); break;
+			case MoveState.Hang: StepHang( dt ); break;
 			case MoveState.Damage: StepDamage( dt ); break;
 			case MoveState.Dead: StepDead( dt ); break;
+			case MoveState.SpinCharge: StepSpinCharge( dt ); break;
+			case MoveState.SpinDash: StepSpinDash( dt ); break;
 		}
 	}
 
@@ -205,14 +218,25 @@ public sealed partial class ShadowMotion
 	{
 		State = state;
 		StateTime = 0;
-		propped = 0;
+		propped = thrust = 0;
+		stopping = gentle = rising = false;
 		if ( state != MoveState.Run ) (shoulder, side, beside) = (MotionButtons.None, 0, Vector3.Zero);
 		main = action ?? main;
 		if ( action is not null ) Tell( MotionEventKind.Action, action );
 		if ( sound is not null ) Tell( MotionEventKind.Sound, sound );
 	}
 
-	void Tell( MotionEventKind kind, string name = null, int amount = 0 ) => events.Add( new() { Kind = kind, Name = name, Amount = amount } );
+	void Tell( MotionEventKind kind, string name = null, int amount = 0 )
+	{
+		if ( name is not null && rules.Frontiers is not null && (name = FrontiersName( name )) is null ) return;
+		events.Add( new() { Kind = kind, Name = name, Amount = amount } );
+		if ( kind == MotionEventKind.Action && rules.Frontiers is not null && FrontiersSound( name ) is { } sound ) events.Add( new() { Kind = MotionEventKind.Sound, Name = sound } );
+	}
+
+	/// <summary>What he may do at all, whatever the keys say.</summary>
+	public MotionAbilities Allowed { get; set; } = MotionAbilities.All;
+
+	bool Can( MotionAbilities ability ) => (Allowed & ability) != 0;
 
 	bool Held( MotionButtons button ) => Control && (held & button) != 0;
 
@@ -245,12 +269,15 @@ public sealed partial class ShadowMotion
 
 	PathPlace SidePlace() => SidePath.At( SidePath.Nearest( centre ) );
 
+	/// <summary>Straight across the line at a place of it; zero where the line has no clear side.</summary>
+	static Vector3 Across( in PathPlace place ) => Unit( Vector3.Cross( place.Up, place.Forward ), Vector3.Zero );
+
 	/// <summary>Takes away what leads off the line of a side-view section, and returns the way back to it.</summary>
 	Vector3 HoldLine( float dt )
 	{
-		if ( SidePath is null ) return Vector3.Zero;
+		if ( SidePath is null || crossing && State == MoveState.Launched ) return Vector3.Zero;
 		var place = SidePlace();
-		var aside = Unit( Vector3.Cross( place.Up, place.Forward ), Vector3.Zero );
+		var aside = Across( place );
 		if ( aside == Vector3.Zero ) return Vector3.Zero;
 		var turned = Flat( Velocity, aside );
 		Velocity = Unit( turned, Vector3.Zero ) * Velocity.Length();
@@ -258,10 +285,25 @@ public sealed partial class ShadowMotion
 		return aside * Math.Clamp( Vector3.Dot( place.Position - centre, aside ), -SideLock * dt, SideLock * dt );
 	}
 
+	/// <summary>Whether the stage lets one stand on a surface at all, however level it is.</summary>
+	static bool Footing( in SurfaceHit hit ) => (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) == 0;
+
+	/// <summary>
+	/// Walls of a stage may end a hand's breadth above the road they stand in. Nobody can stand on such an edge, but with ground
+	/// right behind it, no higher than a step, it is nothing that stops a runner.
+	/// </summary>
+	bool GoesOnBehind( in SurfaceHit edge )
+	{
+		var back = Unit( Flat( -edge.Normal, groundNormal ), heading );
+		foreach ( float far in (ReadOnlySpan<float>)[0.02f, 0.5f] )
+			if ( world.Sweep( edge.Point + back * far + groundNormal * 0.1f, edge.Point + back * far - groundNormal * StepHeight, 0.01f, out var road ) && CanRunOn( road, groundNormal ) ) return true;
+		return false;
+	}
+
 	/// <summary>Whether he can run on a surface, coming from another one.</summary>
 	bool CanRunOn( in SurfaceHit hit, Vector3 from )
 	{
-		if ( (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) != 0 || Vector3.Dot( hit.Normal, from ) < maxBend ) return false;
+		if ( !Footing( hit ) || Vector3.Dot( hit.Normal, from ) < maxBend ) return false;
 		float level = Vector3.Dot( hit.Normal, WorldUp );
 		if ( level >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians ) ) return true;
 		// Walls and ceilings only while running, and past 130° only where the stage says it is a loop or leads him through one.
@@ -271,14 +313,14 @@ public sealed partial class ShadowMotion
 
 	bool CanLandOn( in SurfaceHit hit )
 	{
-		if ( (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) != 0 ) return false;
+		if ( !Footing( hit ) ) return false;
 		float level = Vector3.Dot( hit.Normal, WorldUp );
 		return level >= MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians )
 			|| level >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians ) && Vector3.Dot( hit.Normal, up ) >= maxBend;
 	}
 
 	/// <summary>Ground, but too steep to land on: between the 50° and the 80° of the data.</summary>
-	bool TooSteep( in SurfaceHit hit ) => (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) == 0
+	bool TooSteep( in SurfaceHit hit ) => Footing( hit )
 		&& Rise( hit.Normal ) < MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians ) && Rise( hit.Normal ) >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians );
 
 	/// <summary>Out of whatever moved into him, but not into something else.</summary>
@@ -324,7 +366,7 @@ public sealed partial class ShadowMotion
 			centre += way * gone;
 			motion = way * (length - gone);
 			if ( Vector3.Dot( way, hit.Normal ) >= 0 ) continue;
-			if ( hit.Rim != Vector3.Zero && Rise( centre - hit.Point ) - Radius + StepHeight >= 0 )
+			if ( (hit.Rim != Vector3.Zero || !Footing( hit ) && GoesOnBehind( hit )) && Rise( centre - hit.Point ) - Radius + StepHeight >= 0 )
 			{
 				// The sphere rolls up over the edge of a step. He stays as upright and as fast as he is.
 				stepped = true;
@@ -370,8 +412,21 @@ public sealed partial class ShadowMotion
 		float length = reach + Skin;
 		bool ran = Grounded;
 		Grounded = world.Sweep( centre, centre - groundNormal * length, Radius, out var hit );
+		// He touches something beside him that is no ground, such as the ledge at the foot of a wall he runs down: the ground may
+		// still be right behind it.
+		if ( ran && Grounded && hit.Fraction * length <= Skin * 2 && !CanRunOn( hit, groundNormal ) )
+		{
+			var beside = centre + hit.Normal * Skin;
+			if ( world.Sweep( beside, beside - groundNormal * length, Radius, out var behind ) && CanRunOn( behind, groundNormal ) ) (centre, hit) = (beside, behind);
+		}
 		// Over an edge he stands the way the ground beside it does, not leaning like the sphere's side.
 		if ( hit.Rim != Vector3.Zero && (stepping || Rise( hit.Normal ) > EdgeLean) ) hit.Normal = hit.Rim;
+		// His side rests on something that gives no footing, but there is ground under his middle: that is what he stands on.
+		if ( Grounded && !Footing( hit ) && world.Sweep( centre, centre - groundNormal * (Radius + length), 0.05f, out var below ) && Footing( below ) )
+		{
+			below.Fraction = hit.Fraction;
+			hit = below;
+		}
 		Grounded = Grounded && CanRunOn( hit, groundNormal );
 		if ( !Grounded ) return false;
 		centre -= groundNormal * MathF.Max( hit.Fraction * length - Skin, -Skin );
@@ -429,7 +484,7 @@ public sealed partial class ShadowMotion
 			centre += way * gone;
 			motion = way * (length - gone);
 			if ( Vector3.Dot( way, hit.Normal ) >= 0 ) continue;
-			if ( CanLandOn( hit ) && Vector3.Dot( Velocity, hit.Normal ) <= 0 )
+			if ( !aloft && CanLandOn( hit ) && Vector3.Dot( Velocity, hit.Normal ) <= 0 )
 			{
 				Land( hit );
 				return true;
@@ -484,7 +539,9 @@ public sealed partial class ShadowMotion
 	string RunAction => side > 0 ? "SHIFT_L" : side < 0 ? "SHIFT_R" : Boosting ? "BOOST" : "RUNNING";
 
 	/// <summary>What he goes on with once a gesture is over, such as throwing a spear. His machine knows the way back, not the moment.</summary>
-	public string Onward => State switch
+	public string Onward => rules.Frontiers is null ? Next : FrontiersOnward( Next );
+
+	string Next => State switch
 	{
 		MoveState.Stand or MoveState.Step => "STAND",
 		MoveState.Squat => "SQUAT_LOOP",

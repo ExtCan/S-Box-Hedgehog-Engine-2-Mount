@@ -30,7 +30,7 @@ public sealed class MoverGimmick : StageGimmick
 		facing = WorldRotation;
 		var around = P.Vector( Prefix + "rotAxis" );
 		axis = Direction( around.X, around.Y, around.Z ).Normal;
-		bool waits = P.Flag( Prefix + "eventDriven" ) || P.Is( Prefix + "eventDriven", "EVENT_ON" );
+		bool waits = P.Flag( Prefix + "eventDriven" ) || P.Is( Prefix + "eventDriven", "EVENT_NO_MOVE" );
 		started = !waits;
 		// Objects on "global" time stay in step with each other whenever they appear.
 		startAt = P.Is( Prefix + "timeType", "TIME_GLOBAL" ) && !waits ? 0 : Time.Now;
@@ -41,7 +41,8 @@ public sealed class MoverGimmick : StageGimmick
 			if ( path.IsValid() )
 			{
 				length = path.Length;
-				path.Nearest( home, 5 * M, out startDistance );
+				// Where it is placed along a closed way is where it begins. Some of Sonic Frontiers' are a good deal above theirs.
+				if ( !path.Nearest( home, 5 * M, out startDistance ) && Mount?.Game == He2Game.Frontiers ) path.Nearest( home, 100 * M, out startDistance );
 			}
 		}
 		else
@@ -167,7 +168,7 @@ public sealed class FallingGimmick : StageGimmick, Component.ICollisionListener
 		if ( !gone )
 		{
 			if ( mover.IsValid() ) mover.Enabled = false;
-			speed += StageRules.Current.Gravity * Time.Delta;
+			speed += Rules.Gravity * Time.Delta;
 			WorldPosition += Vector3.Down * speed * Time.Delta;
 			// Out of sight after five seconds of falling, some three hundred metres.
 			if ( Time.Now < fallAt + 5 ) return;

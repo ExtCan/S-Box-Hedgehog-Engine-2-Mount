@@ -56,7 +56,7 @@ public sealed class RopeModel : Component, Component.ExecuteInEditor
 
 	async Task Show()
 	{
-		if ( He2Mount.Find( "shadowgenerations" ) is not { } mount ) return;
+		if ( StageInfo.GameOf( GameObject ) is not { } mount ) return;
 		var near = mount.Library.Get( "stage/w03_common" );
 		// The stages have a material for the same kind of rope; the object brings its own pictures for it.
 		var plain = await mount.LoadMaterial( near, "m03_kdv_rope01_dfsp_r_ih1", MeshRenderSlot.Opaque );

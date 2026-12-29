@@ -16,10 +16,10 @@ public sealed partial class PlayableCharacter
 	void Speak( IReadOnlyList<MotionEvent> events )
 	{
 		foreach ( var e in events )
-			if ( LineOf( e ) is >= 0 and var line ) SayLine( line );
+			if ( (Kit.Lines is null ? LineOf( e ) : Kit.LineOf( e )) is >= 0 and var line ) SayLine( line );
 		// He notices that his Chaos gauge is full, but not one that was so from the beginning.
 		float gauge = motion.ChaosGauge, most = motion.Rules.TimeStop.GaugeMax;
-		if ( gauge >= most && filled < most ) SayLine( 14 );
+		if ( Kit.Chaos && gauge >= most && filled < most ) SayLine( 14 );
 		filled = gauge;
 	}
 
@@ -44,7 +44,7 @@ public sealed partial class PlayableCharacter
 	[Rpc.Broadcast( NetFlags.OwnerOnly )]
 	void SayLine( int line )
 	{
-		if ( Application.IsHeadless || Host is not { } host || !Body.IsValid() || BankOf( host, $"vo_sd_{5 * line:000}" ) is not { } cue ) return;
+		if ( Application.IsHeadless || Host is not { } host || !Body.IsValid() || (Kit.Lines is null ? BankOf( host, $"vo_sd_{5 * line:000}" ) : Own( host, $"sa{line}" )) is not { } cue ) return;
 		float loud = IsProxy && Scene.Camera.IsValid() ? 1 - Scene.Camera.WorldPosition.Distance( WorldPosition ) / Earshot : 1;
 		if ( loud > 0 ) He2Audio.PlayOn( host, cue, Body, default, loud );
 	}

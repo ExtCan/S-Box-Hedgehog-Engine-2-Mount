@@ -4,6 +4,7 @@ namespace HedgehogEngine2.Formats.Level;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 /// <summary>
 /// The archives one stage loads, grouped by role. Paths are game-relative archive paths as
@@ -35,26 +36,49 @@ public sealed class StageArchiveSet
 	/// w05c11); empty otherwise, the paths then come from <see cref="StageArchives"/>.</summary>
 	public IReadOnlyList<string> PathArchives { get; init; }
 
+	/// <summary>
+	/// Archives with the row's own collision when it wears another stage's scenery (<see cref="StageRow.CollisionCode"/>);
+	/// empty otherwise, the collision then comes from <see cref="StageArchives"/>.
+	/// </summary>
+	public IReadOnlyList<string> CollisionArchives { get; init; }
+
 	/// <summary>Object layout archives: the <c>&lt;gedit&gt;_gedit</c> level's, else <c>gedit/&lt;gedit&gt;_gedit.pac</c>.</summary>
 	public IReadOnlyList<string> GeditArchives { get; init; }
 
 	/// <summary>Archives of the always-loaded <c>resident</c> level (common objects, player, enemies, effects).</summary>
 	public IReadOnlyList<string> ResidentArchives { get; init; }
 
-	/// <summary><c>ObjectIsland.pac</c> (code-loaded models of island objects) when it exists.</summary>
+	/// <summary>
+	/// Archives no level of the stage leads to but the game's program loads: <c>ObjectIsland.pac</c> (models of island objects)
+	/// when it exists, and in Sonic Frontiers what a kind of stage needs, like the Koco of an island.
+	/// </summary>
 	public IReadOnlyList<string> IslandArchives { get; init; }
 
 	/// <summary>Archives listed by a level but absent from the game.</summary>
 	public IReadOnlyList<string> Missing { get; init; }
 
-	/// <summary>Every archive once, in priority order: stage, path, gedit, resident, island.</summary>
+	/// <summary>
+	/// Whether the game has the stage at all: Sonic Frontiers' table still lists islands that were cut, with nothing but the
+	/// common archives left of them.
+	/// </summary>
+	public bool Exists
+	{
+		get
+		{
+			foreach ( var pac in StageArchives )
+				if ( pac.StartsWith( $"stage/{ResourceCode}/", StringComparison.OrdinalIgnoreCase ) && !Missing.Contains( pac, StringComparer.OrdinalIgnoreCase ) ) return true;
+			return false;
+		}
+	}
+
+	/// <summary>Every archive once, in priority order: stage, path, collision, gedit, resident, island.</summary>
 	public IReadOnlyList<string> All
 	{
 		get
 		{
 			var all = new List<string>();
 			var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-			foreach ( var group in new[] { StageArchives, PathArchives, GeditArchives, ResidentArchives, IslandArchives } )
+			foreach ( var group in new[] { StageArchives, PathArchives, CollisionArchives, GeditArchives, ResidentArchives, IslandArchives } )
 				foreach ( var pac in group )
 					if ( seen.Add( pac ) ) all.Add( pac );
 			return all;
@@ -116,7 +140,29 @@ public static class StageComposition
 	/// <summary>Expands a stage-table row (see <see cref="StageRow"/> for the code defaults).</summary>
 	public static StageArchiveSet Compose( StageRow row, Func<string, IEnumerable<string>> dependencies,
 		Func<string, IEnumerable<string>> resources, Func<string, bool> archiveExists ) =>
-		Compose( row.Name, row.ResourceCode, row.PathCode, row.GeditCode, dependencies, resources, archiveExists );
+		Compose( row.Name, row.ResourceCode, row.PathCode, row.GeditCode, row.CollisionCode, LevelsByKind( row ), dependencies, resources, archiveExists );
+
+	/// <summary>
+	/// Levels of Sonic Frontiers that no other level mentions: its program picks them by the kind of stage. The big ones, the
+	/// common objects of islands and of cyberspace, aren't among them: the stages' own levels lead there. Shadow Generations
+	/// has no such kinds.
+	/// </summary>
+	static List<string> LevelsByKind( StageRow row )
+	{
+		var levels = new List<string>();
+		if ( row.HasAttr( "minigame" ) ) levels.AddRange( ["w2_common", "w3_common", "w9_common", "fishing", "gameparam_misc"] );
+		else if ( row.HasAttr( "heightfield" ) )
+		{
+			// Every island has its own kind of Koco.
+			levels.AddRange( ["kodamacommon", row.StageNo switch { 1 => "kodamaB", 2 => "kodamaC", _ => "kodamaA" }] );
+			levels.AddRange( row.HasAttr( "extra" ) ? ["stage_islandobject_extra"] : ["kodamacrown"] );
+			if ( row.StageNo == 4 ) levels.Add( "stage_islandobject_extra_w1r04" );
+		}
+		if ( row.HasAttr( "hacking" ) ) levels.Add( "hackingparam_misc" );
+		if ( row.HasAttr( "mastertrial" ) ) levels.AddRange( ["mastertrial_misc", "kodamaexpert"] );
+		if ( row.HasAttr( "bossrush" ) ) levels.AddRange( ["bossrush_misc", "kodamaexpertking"] );
+		return levels;
+	}
 
 	/// <summary>
 	/// Expands stage codes into archives. <paramref name="dependencies"/> and <paramref name="resources"/> describe
@@ -124,6 +170,10 @@ public static class StageComposition
 	/// Null codes default like the stage table: resource → code, path → resource, gedit → code.
 	/// </summary>
 	public static StageArchiveSet Compose( string code, string resourceCode, string pathCode, string geditCode,
+		Func<string, IEnumerable<string>> dependencies, Func<string, IEnumerable<string>> resources, Func<string, bool> archiveExists ) =>
+		Compose( code, resourceCode, pathCode, geditCode, null, [], dependencies, resources, archiveExists );
+
+	static StageArchiveSet Compose( string code, string resourceCode, string pathCode, string geditCode, string collisionCode, IEnumerable<string> added,
 		Func<string, IEnumerable<string>> dependencies, Func<string, IEnumerable<string>> resources, Func<string, bool> archiveExists )
 	{
 		if ( dependencies == null ) throw new ArgumentNullException( nameof( dependencies ) );
@@ -138,13 +188,19 @@ public static class StageComposition
 		var path = string.Equals( pathCode, resourceCode, StringComparison.Ordinal )
 			? new List<string>()
 			: ArchivesOf( LevelClosure( pathCode, dependencies ), resources );
+		var collision = string.IsNullOrEmpty( collisionCode ) || string.Equals( collisionCode, resourceCode, StringComparison.Ordinal )
+			? new List<string>()
+			: ArchivesOf( [collisionCode + "_misc"], resources );
 		var gedit = ArchivesOf( LevelClosure( geditCode + "_gedit", dependencies ), resources );
 		if ( gedit.Count == 0 && archiveExists( $"gedit/{geditCode}_gedit.pac" ) ) gedit.Add( $"gedit/{geditCode}_gedit.pac" );
 		var resident = ArchivesOf( LevelClosure( ResidentLevel, dependencies ), resources );
 		var island = archiveExists( IslandArchive ) ? new List<string> { IslandArchive } : new List<string>();
+		foreach ( var level in added )
+			foreach ( var pac in ArchivesOf( LevelClosure( level, dependencies ), resources ) )
+				if ( !stage.Contains( pac ) && !island.Contains( pac ) && archiveExists( pac ) ) island.Add( pac );
 
 		var missing = new List<string>();
-		foreach ( var group in new[] { stage, path, gedit, resident } )
+		foreach ( var group in new[] { stage, path, collision, gedit, resident } )
 			foreach ( var pac in group )
 				if ( !archiveExists( pac ) && !missing.Contains( pac ) ) missing.Add( pac );
 
@@ -157,6 +213,7 @@ public static class StageComposition
 			StageLevels = stageLevels,
 			StageArchives = stage,
 			PathArchives = path,
+			CollisionArchives = collision,
 			GeditArchives = gedit,
 			ResidentArchives = resident,
 			IslandArchives = island,

@@ -13,21 +13,25 @@ sealed record ObjectSpawn( string Class, string Title, string Stage, string Like
 
 static class ObjectSpawns
 {
+	public static IEnumerable<ObjectSpawn> Of( He2Game game ) => game switch { He2Game.ShadowGenerations => All(), He2Game.Frontiers => Frontiers(), _ => [] };
+
 	public static IEnumerable<ObjectSpawn> All()
 	{
 		yield return new( "Ring", "Ring", "w01a11" );
 		yield return new( "SuperRing", "Super Ring", "w01a11" );
 		yield return new( "ItemBox", "Item Box", "w01a11", "visual=Normal" );
-		yield return new( "Balloon", "Balloon", "w20c11" );
+		yield return new( "Balloon", "Balloon", "w20c11", "isHorming=true" ); // the kind a Homing Attack can aim at
 		yield return new( "Spring", "Spring", "w01a11", "visual=Normal" );
 		yield return new( "Spring", "Floating Spring", "w09a10", "visual=Sky" );
 		yield return new( "SpringEgg", "Egg Spring", "w09a10" );
 		yield return new( "WideSpring", "Wide Spring", "w01a11" );
 		yield return new( "SpringPole", "Spring Pole", "w04a20" );
+		yield return new( "TrapSpring", "Trap Spring", "w09a10", "visual=TrapSpring" );
 		yield return new( "DashPanel", "Dash Panel", "w01a11", "visual=DashPanel" );
 		yield return new( "DashRoller", "Dash Roller", "w04a10" );
 		yield return new( "DashRing", "Dash Ring", "w01a11", "visual=DashRing" );
 		yield return new( "DashRing", "Rainbow Ring", "w01a11", "visual=RainbowRing" );
+		yield return new( "GrindBooster", "Dash Rail", "w01a11", "visual=NORMAL" ); // for the rails players build
 		yield return new( "JumpBoard", "Jump Panel", "w01a11" );
 		yield return new( "Fan", "Fan", "w09a10" );
 		yield return new( "UpReel", "Pulley", "w01a11", Picture: "Handle" );
@@ -52,13 +56,53 @@ static class ObjectSpawns
 		yield return new( "Slope", "Ramp", "w20a10" );
 		yield return new( "Car", "Car", "w20a10" );
 	}
+
+	/// <summary>The same for Sonic Frontiers. Its Action Chain Challenges have a name for most of them.</summary>
+	public static IEnumerable<ObjectSpawn> Frontiers()
+	{
+		yield return new( "Ring", "Ring", "w1r03" );
+		yield return new( "SuperRing", "Super Ring", "w1r03" );
+		yield return new( "Balloon", "Balloon", "w1r03" );
+		yield return new( "Spring", "Spring", "w1r03", "visual=Normal" );
+		yield return new( "Spring", "Floating Spring", "w1r03", "visual=Sky" );
+		yield return new( "SpringEgg", "Egg Spring", "w3r01" );
+		yield return new( "WideSpring", "Wide Spring", "w3r01" );
+		yield return new( "SpringPole", "Spring Pole", "w3r01" );
+		yield return new( "DashPanel", "Dash Panel", "w1r03" );
+		yield return new( "DashRoller", "Dash Roller", "w3r01" );
+		yield return new( "DashRing", "Dash Ring", "w1r04", "visual=DashRing" );
+		yield return new( "DashRing", "Rainbow Ring", "w1r03", "visual=RainbowRing" );
+		yield return new( "JumpBoard", "Jump Panel", "w1r03" );
+		yield return new( "JumpSelector", "Dash Selector", "w1r03" );
+		yield return new( "Pole", "Horizontal Bar", "w1r03" );
+		yield return new( "Fan", "Fan", "w1r04" );
+		yield return new( "UpReel", "Pulley", "w1r03", Picture: "Handle" );
+		yield return new( "NormalFloor", "Small Platform", "w6d01", "sizeType=SIZE_A" );
+		yield return new( "NormalFloor", "Large Platform", "w6d09", "sizeType=SIZE_B" );
+		yield return new( "ThroughFloor", "One-way Platform", "w6d05" );
+		yield return new( "Gismo", "Wooden Box", "w9d02", "name=w9_brk_woodbox" );
+		yield return new( "Gismo", "Steel Container", "w9d03", "name=cmncyb_obj_ironbox" );
+		yield return new( "Bomb", "Bomb", "w7d08" );
+		yield return new( "ThornBall", "Spiked Iron Ball", "w1r03" );
+		yield return new( "RotateThornBall", "Spinning Spikes", "w9d03" );
+		yield return new( "ThornCylinder", "Spiked Cylinder", "w1r03" );
+		yield return new( "Thorn", "Spikes", "w1r03" );
+		yield return new( "LaserFence", "Laser Field", "w1r06" );
+		yield return new( "PointMarker", "Checkpoint", "w6d01" );
+		yield return new( "SwitchUsual", "Switch", "w1r03" );
+		yield return new( "Car", "Car", "w9d02" );
+	}
 }
 
 public abstract partial class He2Mount
 {
+	/// <summary>The tools a player builds stages with, see Building.</summary>
+	partial void RegisterBuildingTools( MountContext context );
+
 	void RegisterObjectSpawns( MountContext context )
 	{
-		foreach ( var spawn in ObjectSpawns.All() )
+		RegisterBuildingTools( context );
+		foreach ( var spawn in ObjectSpawns.Of( Game ) )
 		{
 			var loader = new ObjectPrefabLoader( spawn );
 			loader.Tags.Add( "item" );
@@ -79,7 +123,8 @@ sealed class ObjectPrefabLoader( ObjectSpawn spawn ) : ResourceLoader<He2Mount>
 	protected override async Task<object> LoadAsync()
 	{
 		var host = Host;
-		var (parameters, parts, files) = await GameTask.RunInThreadAsync( () => Prepare( host ) );
+		var usual = await UsualSettings.Of( host, WishOf( spawn ) ) ?? "";
+		var (parameters, parts, files) = await GameTask.RunInThreadAsync( () => Prepare( host, usual ) );
 		await GameTask.MainThread();
 
 		// Everything the object shows or stands on, before the scene is built: nothing may be waited for in there.
@@ -99,9 +144,10 @@ sealed class ObjectPrefabLoader( ObjectSpawn spawn ) : ResourceLoader<He2Mount>
 			Game.ActiveScene.Enabled = false;
 			var root = new GameObject( true, spawn.Title );
 			var info = root.AddComponent<StageObject>();
-			(info.Class, info.ObjectId, info.Parameters) = (spawn.Class, Guid.NewGuid(), parameters);
+			(info.Game, info.Class, info.ObjectId, info.Parameters) = (host.Ident, spawn.Class, Guid.NewGuid(), parameters);
 			StageObjects.Dress( info, parts, files, path => path is not null && models.TryGetValue( path, out var model ) ? model : null );
 			MenuPicture.Arrange( root, spawn.Picture );
+			HeldThing.Add( root );
 		}
 		return prefab = builder.Create();
 	}
@@ -113,18 +159,18 @@ sealed class ObjectPrefabLoader( ObjectSpawn spawn ) : ResourceLoader<He2Mount>
 		base.Shutdown();
 	}
 
-	/// <summary>Finds the usual settings and the files. Any thread.</summary>
-	(string Parameters, List<LookPart> Parts, ObjectFiles Files) Prepare( He2Mount host )
-	{
-		var layers = host.Library.Get( $"gedit/{spawn.Stage}_gedit" )?.OfExtension( "gedit" ).ToList() ?? new();
-		var set = ObjectWorldSet.Read( layers, SxsgTemplates.Get(), ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );
-		var usual = set.Objects().Where( o => o.Type == spawn.Class && o.Parameters is not null ).Select( o => StageParameters.Write( o.Parameters ) )
-			.Where( t => spawn.Like is null || ("\n" + t).Contains( "\n" + spawn.Like ) )
-			.Select( Alone ).GroupBy( t => t ).OrderByDescending( g => g.Count() ).FirstOrDefault()?.Key ?? "";
+	internal static SettingsWish WishOf( ObjectSpawn spawn ) => new( spawn.Stage, spawn.Class, spawn.Like, Alone );
 
-		var world = spawn.Stage[..3];
-		var archives = new[] { $"stage/{world}_common", $"stage/{world}_floor", "stage/ObjectStage", "ObjectCommon" }.Select( host.Library.Get ).Where( a => a is not null )
-			.Concat( host.Library.Archives ).ToList();
+	/// <summary>Finds the files for its settings. Any thread.</summary>
+	(string Parameters, List<LookPart> Parts, ObjectFiles Files) Prepare( He2Mount host, string usual )
+	{
+		bool frontiers = host.Game == He2Game.Frontiers;
+		// w01 for w01a11, in Sonic Frontiers w6 for w6d01.
+		var world = spawn.Stage[..(frontiers ? 2 : 3)];
+		string[] near = !frontiers ? [$"stage/{world}_common", $"stage/{world}_floor", "stage/ObjectStage", "ObjectCommon"]
+			// Its islands and Cyber Space each have their own looks for the same objects, so the other one's are left out.
+			: [$"stage/{world}_common", world is "w1" or "w2" or "w3" ? "stage/IslandObject" : "stage/CyberObject", "CommonObject"];
+		var archives = near.Select( host.Library.Get ).Where( a => a is not null ).Concat( frontiers ? [] : host.Library.Archives ).ToList();
 		PacEntry Find( string name, string extension ) => string.IsNullOrEmpty( name ) ? null : archives.Select( a => a.Find( name, extension ) ).FirstOrDefault( e => e is not null );
 		var files = new ObjectFiles( host, name => Find( name, "model" ) is { } entry ? host.Asset( MountPaths.Of( entry, ".vmdl" ) ) : null, Find, world, StageObjects.FloorSizes( host ) );
 		return (usual, ObjectLooks.Of( spawn.Class, new StageParameters( usual ), files ), files);

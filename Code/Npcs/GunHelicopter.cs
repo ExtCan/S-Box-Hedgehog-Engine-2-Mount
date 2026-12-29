@@ -77,13 +77,13 @@ public sealed class GunHelicopter : HedgehogEnemy
 		var from = Motion.Bone( tube++ % 2 == 0 ? "Missile_A_L" : "Missile_A_R" ).Position;
 		var way = TargetAt - from;
 		Fire( "rocket", from, way, Target );
-		Burst( $"ef_en_{Info.Short}_missile01_shot01", from, Rotation.LookAt( way ) );
+		Burst( $"ef_en_{Info.Short}_missile01_shot01", from, Rotation.LookAt( way ) * Nose.X.Ahead() );
 		Say( "enm_egggunner_missile_shot" );
 	}
 
 	private protected override ShotKind Shot( string name ) => new()
 	{
-		Speed = Speed, Life = MathF.Max( P.Number( "attackCannonLifeTime" ), 40 / MathF.Max( P.Number( "attackCannonSpeed" ), 1 ) ), Blast = P.Number( "attackCannonRadius" ), Model = Info.Extra.FirstOrDefault(),
+		Speed = Speed, Life = MathF.Max( P.Number( "attackCannonLifeTime" ), 40 / MathF.Max( P.Number( "attackCannonSpeed" ), 1 ) ), Blast = P.Number( "attackCannonRadius" ), Model = Info.Extra.FirstOrDefault(), ModelNose = Nose.X,
 		Trail = $"ef_en_{Info.Short}_missile01", HitEffect = Explosion, HitSound = "enm_egggunner_missile_hit",
 	};
 }

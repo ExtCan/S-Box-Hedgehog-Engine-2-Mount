@@ -23,6 +23,10 @@ public readonly struct AcbCueRef
 /// and in DLC copies; those resolve to, in order: the preferred <see cref="Language"/> (or a sheet without a language),
 /// a sheet that isn't an ad-lib take, a base-game sheet over a DLC one, then path order.
 /// </para>
+/// <para>
+/// Sonic Frontiers has more doubles: its four playable characters' sheets (<c>se_rangers_player_sonic</c>, <c>_amy</c>,
+/// <c>_tails</c>, <c>_knuckles</c>) use the same cue names, so ask for those with the sheet (<see cref="FindCue(string, string)"/>).
+/// </para>
 /// Thread-safe after <see cref="Scan"/> (except setting <see cref="Language"/>).
 /// </summary>
 public sealed class AcbLibrary
@@ -39,7 +43,7 @@ public sealed class AcbLibrary
 	/// <summary>Preferred voice language (<c>en</c>, <c>ja</c>, <c>de</c>, <c>es</c>, <c>fr</c>, <c>it</c>).</summary>
 	public string Language { get; set; } = "en";
 
-	/// <summary>HCA key for decoding (0 = unencrypted, right for SxSG).</summary>
+	/// <summary>HCA key for decoding (0 = unencrypted, right for both games).</summary>
 	public ulong Key { get; set; }
 
 	readonly List<AcbCueSheet> sheets = new();
@@ -52,7 +56,7 @@ public sealed class AcbLibrary
 
 	/// <summary>
 	/// Opens every <c>*.acb</c> under <paramref name="folders"/> (default <c>sound</c> and <c>dlc</c>) and the first
-	/// <c>*.acf</c>. Each sheet maps to its stream bank through its StreamAwbHash name (<c>&lt;name&gt;.awb</c> beside it).
+	/// <c>*.acf</c> in that order (a DLC may bring an older copy). Each sheet maps to its stream bank through its StreamAwbHash name (<c>&lt;name&gt;.awb</c> beside it).
 	/// <paramref name="parallelFor"/> runs a body for 0..n-1, possibly concurrently; null runs it in sequence.
 	/// </summary>
 	public static AcbLibrary Scan( IGameFiles files, Action<int, Action<int>> parallelFor = null, params string[] folders )
@@ -64,11 +68,10 @@ public sealed class AcbLibrary
 		foreach ( var folder in folders )
 		{
 			paths.AddRange( files.FindFiles( folder, "*.acb", true ) );
-			acfs.AddRange( files.FindFiles( folder, "*.acf", true ) );
+			acfs.AddRange( files.FindFiles( folder, "*.acf", true ).OrderBy( p => p, StringComparer.OrdinalIgnoreCase ) );
 		}
 		paths = paths.Select( p => p.Replace( '\\', '/' ) ).Distinct( StringComparer.OrdinalIgnoreCase ).ToList();
 		paths.Sort( StringComparer.OrdinalIgnoreCase );
-		acfs.Sort( StringComparer.OrdinalIgnoreCase );
 
 		var opened = new AcbCueSheet[paths.Count];
 		var failures = new string[paths.Count];
@@ -177,9 +180,15 @@ public sealed class AcbLibrary
 		return r.IsValid ? r.Sheet.GetPlan( r.Cue ) : null;
 	}
 
+	/// <summary>The cue an action is aimed at: in the sheet it names, else in the one it comes from. Older sheets name it by id only.</summary>
+	public AcbCueRef TargetOf( AcbCueSheet from, AcbAction action )
+	{
+		var sheet = string.IsNullOrEmpty( action.TargetAcbName ) || action.TargetAcbName == from.Name ? from : GetSheet( action.TargetAcbName );
+		return new AcbCueRef( sheet, sheet?.FindCue( action.TargetName ) ?? sheet?.CueById( action.TargetId ) );
+	}
+
 	/// <summary>Decodes a plan voice's waveform with the library's key (see <see cref="AcbCueSheet.DecodeWaveform"/>).</summary>
-	public HcaAudio Decode( CuePlanVoice voice, bool stopAtLoopEnd = false ) =>
-		voice.Sheet.DecodeWaveform( voice.WaveformIndex, Key, stopAtLoopEnd );
+	public HcaAudio Decode( CuePlanVoice voice, bool stopAtLoopEnd = false ) => voice.Decode( Key, stopAtLoopEnd );
 
 	/// <summary>Every distinct cue name across all sheets.</summary>
 	public IEnumerable<string> CueNames => cues.Keys;

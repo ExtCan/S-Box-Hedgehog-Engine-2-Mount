@@ -24,6 +24,7 @@ public sealed partial class ShadowMotion
 	/// <summary>Everything that can begin on the ground, besides running. True if something did.</summary>
 	bool GroundMoves( float speed )
 	{
+		if ( rules.Frontiers is not null && FrontiersGroundMoves( speed ) ) return true;
 		if ( Pressed( MotionButtons.Jump ) )
 		{
 			if ( side != 0 ) HopAside();
@@ -31,17 +32,17 @@ public sealed partial class ShadowMotion
 			return true;
 		}
 		if ( StartBoost() ) return false;
-		if ( Pressed( MotionButtons.Stomp ) )
+		if ( Can( MotionAbilities.Slide ) && Pressed( MotionButtons.Stomp ) )
 		{
 			StartLow( speed );
 			return true;
 		}
-		if ( State == MoveState.Stand && SidePath is null )
+		if ( State == MoveState.Stand && SidePath is null && rules.Frontiers is null && Can( MotionAbilities.QuickStep ) )
 		{
 			if ( Pressed( MotionButtons.StepLeft ) ) return StepAside( MotionButtons.StepLeft );
 			if ( Pressed( MotionButtons.StepRight ) ) return StepAside( MotionButtons.StepRight );
 		}
-		if ( Held( MotionButtons.Drift ) && speed > rules.Drift.EndSpeed && Wish() != Vector3.Zero )
+		if ( Can( MotionAbilities.Drift ) && Held( MotionButtons.Drift ) && speed > rules.Drift.EndSpeed && Wish() != Vector3.Zero )
 		{
 			(steer, steerSpeed) = (0, 0);
 			Enter( MoveState.Drift, "DRIFT" );
@@ -58,7 +59,7 @@ public sealed partial class ShadowMotion
 		{
 			// The first push already runs, whatever way he looks.
 			heading = Unit( wish, heading );
-			Velocity = heading * MathF.Max( Boosting ? Velocity.Length() : 0, rules.Jog.StartSpeed );
+			Velocity = heading * MathF.Max( Boosting ? Velocity.Length() : 0, rules.Frontiers is null ? rules.Jog.StartSpeed : 0 );
 			skateTimer = 0;
 			Enter( MoveState.Run, RunAction );
 			StepRun( dt );
@@ -78,7 +79,7 @@ public sealed partial class ShadowMotion
 	void StepRun( float dt )
 	{
 		float speed = Velocity.Length();
-		if ( GroundMoves( speed ) ) return;
+		if ( GroundMoves( speed ) || rules.Frontiers is null && CatchRail() ) return;
 		speed = Velocity.Length();
 
 		// In a side view a fast run ignores slopes altogether, so loops can't stop it.
@@ -118,6 +119,7 @@ public sealed partial class ShadowMotion
 		}
 
 		if ( !Control ) speed += SlopePull * dt;
+		else if ( rules.Frontiers is not null ) speed = FrontiersRun( speed, wish, dt );
 		else if ( (groundFlags & GroundFlags.Amoeba) != 0 && !Boosting ) speed = SlowWalk( speed, wish, dt );
 		else if ( speed <= rules.Jog.SkatingStartSpeed ) speed = Jog( speed, wish, dt );
 		else speed = Skate( speed, wish, dt );
@@ -126,7 +128,7 @@ public sealed partial class ShadowMotion
 		if ( speed <= 0.01f && wish == Vector3.Zero && !Boosting )
 		{
 			Velocity = Vector3.Zero;
-			Enter( MoveState.Stand, "STAND" );
+			Enter( MoveState.Stand, stopping ? null : "STAND" );
 			StepStand( dt );
 			return;
 		}
@@ -266,11 +268,15 @@ public sealed partial class ShadowMotion
 			StepRun( dt );
 			return;
 		}
-		float speed = MathF.Max( Velocity.Length() - brakeForce * dt, 0 );
-		if ( speed < rules.Brake.EndSpeed )
+		// Below the end speed, on a slope a little earlier, he stops short.
+		bool shadow = rules.Frontiers is null;
+		float end = rules.Brake.EndSpeed * (shadow ? MathF.Max( Vector3.Dot( groundNormal, WorldUp ), 0 ) : 1);
+		float speed = MathF.Max( Velocity.Length() - (brakeEnding && shadow ? 3 : 1) * brakeForce * dt, 0 );
+		if ( speed < end )
 		{
 			var wish = Wish();
-			if ( wish != Vector3.Zero && Angle( heading, wish ) >= rules.Turn.ThresholdAngle * ToRadians )
+			// Shadow runs on at once with the stick pushed, and as slow as that he is round in no time. Sonic has a move for it.
+			if ( !shadow && wish != Vector3.Zero && Angle( heading, wish ) >= rules.Turn.ThresholdAngle * ToRadians )
 			{
 				(turnFrom, turnTo, turnTime) = (heading, Vector3.Normalize( wish ), 0);
 				Velocity = heading * speed;
@@ -321,17 +327,22 @@ public sealed partial class ShadowMotion
 		Enter( on ? MoveState.Run : MoveState.Stand, on ? RunAction : "STAND" );
 	}
 
-	/// <summary>Slide, spin or squat: which one depends on the speed and the slope.</summary>
+	/// <summary>Slide or squat, for Sonic also a roll: which one depends on the speed and the slope.</summary>
 	void StartLow( float speed )
 	{
 		EndBoost();
-		if ( speed <= rules.Slide.EndSpeed )
+		if ( rules.Frontiers is null && State != MoveState.Stand )
+		{
+			// Shadow slides whenever he runs. Slower than a slide he starts it where the stick points.
+			if ( speed < rules.Slide.MinSpeed && Wish() is var wish && wish != Vector3.Zero && SidePath is null ) heading = Vector3.Normalize( wish );
+		}
+		else if ( speed <= rules.Slide.EndSpeed )
 		{
 			Enter( MoveState.Squat, "SQUAT" );
 			return;
 		}
-		bool downhill = Rise( heading ) < 0 && Vector3.Dot( groundNormal, WorldUp ) <= MathF.Cos( rules.Spin.StartSlopeAngle * ToRadians );
-		if ( downhill && speed >= rules.Spin.StartSpeed )
+		bool rolls = rules.Frontiers is not null && Rise( heading ) < 0 && Vector3.Dot( groundNormal, WorldUp ) <= MathF.Cos( rules.Spin.StartSlopeAngle * ToRadians );
+		if ( rolls && speed >= rules.Spin.StartSpeed )
 		{
 			Enter( MoveState.Spin, "JUMP_BALL", "sd_spin" );
 			return;
@@ -469,6 +480,11 @@ public sealed partial class ShadowMotion
 
 	void StepSideStep( float dt )
 	{
+		if ( rules.Frontiers is not null )
+		{
+			StepFrontiersStep( dt );
+			return;
+		}
 		if ( StartBoost() )
 		{
 			Enter( MoveState.Run, RunAction );
@@ -489,7 +505,7 @@ public sealed partial class ShadowMotion
 	/// <summary>Running with a shoulder button held he goes on the way he looks and to the side as well, by a share of his speed.</summary>
 	void RunAside( float speed, bool pushing )
 	{
-		var asked = !pushing || speed <= rules.Shift.StartSpeed || SidePath is not null || (groundFlags & GroundFlags.Amoeba) != 0 ? MotionButtons.None
+		var asked = !pushing || !Can( MotionAbilities.QuickStep ) || speed <= rules.Shift.StartSpeed || SidePath is not null || (groundFlags & GroundFlags.Amoeba) != 0 ? MotionButtons.None
 			: Held( MotionButtons.StepLeft ) ? MotionButtons.StepLeft : Held( MotionButtons.StepRight ) ? MotionButtons.StepRight : MotionButtons.None;
 		if ( asked != shoulder )
 		{
@@ -519,6 +535,9 @@ public sealed partial class ShadowMotion
 		LimitRise();
 		Enter( MoveState.Fall, action, "sd_jump" );
 	}
+
+	/// <summary>How far a drift is steered, from -1 for all the way left to 1 for right. His clips for it lean with this.</summary>
+	public float DriftLean => rules.Drift.MaxSteerAngle > 0 ? -steer / rules.Drift.MaxSteerAngle : 0;
 
 	void StepDrift( float dt )
 	{

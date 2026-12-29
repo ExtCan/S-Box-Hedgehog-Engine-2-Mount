@@ -219,6 +219,13 @@ sealed class PlayerWorld( PlayableCharacter owner ) : IMotionWorld
 		return hit.Hit && !hit.StartedSolid && hit.Fraction * far < far - 1;
 	}
 
+	public bool InPicture( N.Vector3 position )
+	{
+		if ( owner.Scene.Camera is not { } camera || !camera.IsValid() ) return true;
+		var at = camera.PointToScreenNormal( MotionSpace.Units( position ), out bool behind );
+		return !behind && at.x is >= 0 and <= 1 && at.y is >= 0 and <= 1;
+	}
+
 	public bool Touches( N.Vector3 centre, float radius, in MotionTarget target )
 	{
 		if ( Aimed( target ) is not { } thing || !thing.IsValid() ) return false;

@@ -23,7 +23,8 @@ sealed class ChaosSpear : Component
 		var spear = go.AddComponent<ChaosSpear>();
 		(spear.by, spear.target, spear.point, spear.velocity) = (by, target, point, direction * rules.Spear.Speed * M);
 		if ( Application.IsHeadless ) return;
-		He2Effects.PlayOn( go, by.Host, by.Home, "ef_sd_cspear01" );
+		// The spear lies along x in its file
+		He2Effects.PlayOn( go, by.Host, by.Home, "ef_sd_cspear01", new Transform( Vector3.Zero, Nose.X.Ahead() ) );
 		He2Effects.Play( by.Host, by.Home, "ef_sd_cspear01_shot01", go.WorldTransform );
 	}
 

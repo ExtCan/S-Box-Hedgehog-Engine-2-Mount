@@ -33,7 +33,8 @@ public abstract partial class He2Mount
 	partial void ShutdownEntities()
 	{
 		ShapedModel.Clear();
-		StageRules.Clear();
+		Wreckage.Clear();
+		StageRules.Clear( this );
 		GoalGimmick.Clear();
 		HintGimmick.Clear();
 	}
@@ -53,8 +54,8 @@ sealed class StageObjectPlacer
 	public StageObjectPlacer( StageBuild stage )
 	{
 		this.stage = stage;
-		var code = stage.Row.ResourceCode;
-		var home = code.Length >= 3 ? code[..3] : code;
+		// The world a stage belongs to: w01 for w01a11, in Sonic Frontiers w6 for w6d01.
+		var home = new string( stage.Row.ResourceCode.TakeWhile( ( c, i ) => i == 0 || char.IsAsciiDigit( c ) ).ToArray() );
 		// Floors and a few other objects are in an archive that common ones name as their parent; the stage's list leaves it out.
 		var more = new[] { $"stage/{home}_floor", $"stage/{home}_common", "stage/ObjectStage", "stage/w01_floor", "ObjectDistortion" }.Select( stage.Host.Library.Get ).Where( a => a is not null ).ToList();
 		PacEntry Find( string name, string extension ) => stage.Find( name, extension ) ?? more.Select( a => a.Find( name ?? "", extension ) ).FirstOrDefault( e => e is not null );
@@ -62,7 +63,7 @@ sealed class StageObjectPlacer
 		files = new ObjectFiles( stage.Host, Path, Find, home, StageObjects.FloorSizes( stage.Host ) );
 
 		var entries = stage.Archives.GeditArchives.Select( stage.Host.Library.Get ).Where( a => a is not null ).SelectMany( a => a.OfExtension( "gedit" ) ).ToList();
-		var set = ObjectWorldSet.Read( entries, SxsgTemplates.Get(), ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );
+		var set = ObjectWorldSet.Read( entries, stage.Host.Templates, ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );
 		foreach ( var error in set.Errors.Take( 20 ) ) Log.Warning( $"{stage.Row.Name}: {error}" );
 		foreach ( var world in set.Worlds )
 		{
@@ -76,7 +77,7 @@ sealed class StageObjectPlacer
 		}
 
 		var all = layers.SelectMany( l => l.Objects ).ToList();
-		var builder = new StagePathBuilder( all.Select( o => (o.Source, o.Parameters) ) );
+		var builder = new StagePathBuilder( all.Select( o => (o.Source, o.Parameters) ), around: stage.Host.Game == He2Game.Frontiers );
 		// Paths joined into a longer one don't count on their own.
 		var joined = all.Where( o => o.Source.Type == "PathConnector" ).SelectMany( o => new StageParameters( o.Parameters ).Ids( "pathList" ).Select( id => (id, o.Source.Id) ) ).ToList();
 		foreach ( var placement in all )
@@ -108,7 +109,7 @@ sealed class StageObjectPlacer
 	{
 		// Rail Canyon has a colour for every switchable rail.
 		var own = files.World == "w02" ? $"w02_obj_grindrail_a_{(colour is "Red" ? 'r' : colour is "Yellow" ? 'y' : 'b')}0{part}" : $"{files.World}_obj_grindrail0{part}";
-		return files.Model( own ) ?? files.Model( $"cmn_obj_grindrail0{part}" );
+		return files.Model( own ) ?? files.Model( $"cmn_obj_grindrail0{part}" ) ?? files.Model( $"cmnisl_obj_grindrail0{part}" );
 	}
 
 	public void Place()
@@ -118,14 +119,15 @@ sealed class StageObjectPlacer
 		var near = stage.Archives.GeditArchives.FirstOrDefault( a => stage.Host.Library.Get( a ) is not null );
 		foreach ( var (name, objects) in layers )
 		{
-			// Layers called "disable..." wait until the game asks for them.
-			var layer = new GameObject( root, !name.Contains( "disable", StringComparison.OrdinalIgnoreCase ), name );
+			// Some layers wait until the game asks for them.
+			var layer = new GameObject( root, HedgehogEngine2.Formats.Level.StageLayers.StartsOn( stage.Row, name ), name );
+			var made = new Dictionary<WorldObject, GameObject>();
 			foreach ( var (source, parameters, parts) in objects )
 			{
-				var go = new GameObject( layer, true, string.IsNullOrEmpty( source.Name ) ? source.Type : source.Name );
+				var go = made[source] = new GameObject( layer, true, string.IsNullOrEmpty( source.Name ) ? source.Type : source.Name );
 				go.WorldTransform = He2Space.Transform( source.Transform.Position, source.Transform.Quaternion );
 				var info = go.AddComponent<StageObject>();
-				(info.Class, info.ObjectId, info.Parameters) = (source.Type, source.Id, parameters);
+				(info.Game, info.Class, info.ObjectId, info.Parameters) = (stage.Host.Ident, source.Type, source.Id, parameters);
 				info.Called = called.Contains( source.Id );
 				StageObjects.Dress( info, parts, files, stage.LoadedModel );
 				// Only what can be seen or touched falls asleep; settings, paths and cameras are asked for from anywhere.
@@ -137,6 +139,10 @@ sealed class StageObjectPlacer
 				// The places of enemies look after their own distances.
 				if ( EnemySpawner.Attach( info, source.SpawnRange, source.SpawnDistance ).IsValid() ) (info.Range, info.Spare) = (0, 0);
 			}
+			// Sonic Frontiers fixes some to others, such as the springs on walls that go up and down.
+			foreach ( var (source, go) in made )
+				// Layers that wait for the game are switched off, so what is switched off has to be found too.
+				if ( source.Parent is { } holder && go.GetComponent<StageObject>( true ).Values is { } its && (its.Flag( "isConstrain" ) || its.Flag( "movable" )) ) go.SetParent( made[holder] );
 		}
 
 		var ready = new GameObject( root, true, "Paths" );
@@ -151,10 +157,12 @@ sealed class StageObjectPlacer
 		}
 	}
 
-	/// <summary>The objects that others switch on.</summary>
+	/// <summary>The objects that others switch on: with an action, or, like the wind switches their rails, by naming them.</summary>
 	HashSet<Guid> Called()
 	{
 		var ids = new HashSet<Guid>();
+		foreach ( var (_, parameters, _) in layers.SelectMany( l => l.Objects ).Where( o => o.Source.Type == "WindRoadSwitch" ) )
+			ids.UnionWith( new StageParameters( parameters ).Ids( "windRoadList" ) );
 		foreach ( var (_, parameters, _) in layers.SelectMany( l => l.Objects ).Where( o => o.Parameters.Contains( "].action=On" ) ) )
 		{
 			var p = new StageParameters( parameters );
@@ -214,7 +222,7 @@ static class StageObjects
 			if ( parts.Count > 1 || !part.IsPlain || part.Name is not null )
 			{
 				holder = new GameObject( go, part.Name is not ("On" or "Red" or "Shot"), part.Name ?? System.IO.Path.GetFileNameWithoutExtension( part.Model ) );
-				holder.LocalTransform = He2Space.Transform( part.Position, ObjectTransform.EulerToQuaternion( part.Turn * (MathF.PI / 180) ), part.Scale );
+				holder.LocalTransform = part.Place;
 			}
 			holders.Add( (part, holder) );
 			if ( part.Shape is null ) holder.AddComponent<ModelRenderer>().Model = load( part.Model );
@@ -230,7 +238,7 @@ static class StageObjects
 	/// <summary>The sizes the letters of a floor stand for (X, Y, Z in metres).</summary>
 	public static System.Numerics.Vector3[] FloorSizes( He2Mount host )
 	{
-		var table = host.Library.Get( "ObjectCommon" )?.Find( "obj_floor", "rfl" ) is { } entry ? RflFile.Read( entry, SxsgTemplates.Get() ).Root : null;
+		var table = (host.Library.Get( "ObjectCommon" ) ?? host.Library.Get( "stage/CyberObject" ))?.Find( "obj_floor", "rfl" ) is { } entry ? RflFile.Read( entry, host.Templates ).Root : null;
 		var sizes = table?.GetArray( "sizeInfo" ).OfType<RflObject>().Select( s => new System.Numerics.Vector3( s.GetFloat( "length" ), s.GetFloat( "height" ), s.GetFloat( "width" ) ) ).ToArray();
 		return sizes is { Length: > 0 } ? sizes : [new( 5, 2, 5 )];
 	}

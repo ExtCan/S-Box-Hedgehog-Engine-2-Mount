@@ -29,11 +29,13 @@ sealed class He2ModelLoader( PacEntry entry, string extension ) : ResourceLoader
 {
 	/// <summary>
 	/// Characters and enemies, whose bodies come apart into limbs. Everything else is one solid thing. The add-ons and the scenes
-	/// keep theirs in archives of other names, but the models are still called the same way.
+	/// keep theirs in archives of other names, but the models are still called the same way. Sonic Frontiers keeps the guardians
+	/// of its islands in a folder of their own, and its fish with the fishing.
 	/// </summary>
 	bool IsCreature => entry.Name.StartsWith( "chr_", StringComparison.OrdinalIgnoreCase ) || entry.Name.StartsWith( "enm_", StringComparison.OrdinalIgnoreCase )
 		|| entry.Archive.Key.Split( '/' ).Any( f => f.Equals( "character", StringComparison.OrdinalIgnoreCase )
-		|| f.Equals( "enemy", StringComparison.OrdinalIgnoreCase ) || f.Equals( "boss", StringComparison.OrdinalIgnoreCase ) );
+		|| f.Equals( "enemy", StringComparison.OrdinalIgnoreCase ) || f.Equals( "boss", StringComparison.OrdinalIgnoreCase )
+		|| f.Equals( "miniboss", StringComparison.OrdinalIgnoreCase ) || f.Equals( "fishing", StringComparison.OrdinalIgnoreCase ) );
 
 	protected override async Task<object> LoadAsync()
 	{
@@ -162,7 +164,7 @@ sealed class He2Geometry
 					if ( mesh.VertexCount > 0 ) decoded.Add( (group, mesh, mesh.DecodeVertices()) );
 
 			// A single node only places the model; more are a skeleton. Coarser levels hang on the finest one's.
-			if ( level == 0 ) boneOfNode = lod.Nodes.Count > 1 ? result.AddBones( lod.Nodes, decoded.Select( d => d.Vertices ) ) : null;
+			if ( level == 0 ) boneOfNode = lod.Nodes.Count > 1 ? result.AddBones( lod.Nodes, decoded.Select( d => d.Vertices ), entry.Archive.Version == "405" ) : null;
 			else if ( result.Bones.Count > 0 ) boneOfNode = result.FindBones( lod.Nodes );
 
 			var parts = new Dictionary<(string, string, MeshRenderSlot), He2Part>();
@@ -217,15 +219,17 @@ sealed class He2Geometry
 	}
 
 	/// <summary>
-	/// Adds the skeleton and returns the bone each node became. A skeleton too big for byte indices keeps the bones vertices
-	/// hang on and their ancestors; a node left out counts as its nearest kept ancestor.
+	/// Adds the skeleton and returns the bone each node became. Of one too big for byte indices some are left out; a node left out
+	/// counts as its nearest kept ancestor.
 	/// </summary>
-	int[] AddBones( IReadOnlyList<ModelNode> nodes, IEnumerable<MeshVertices> meshes )
+	int[] AddBones( IReadOnlyList<ModelNode> nodes, IEnumerable<MeshVertices> meshes, bool firstOnes )
 	{
 		var keep = new bool[nodes.Count];
 		if ( nodes.Count <= MaxBones ) Array.Fill( keep, true );
+		else if ( !firstOnes ) keep = Choose( nodes, meshes );
 		else
 		{
+			// The three models this big of Shadow Generations: the first bones that vertices hang on.
 			foreach ( var vertices in meshes )
 			{
 				if ( vertices.BoneIndices is null ) continue;
@@ -258,6 +262,45 @@ sealed class He2Geometry
 		// What has no kept ancestor either stays with the first bone.
 		for ( int i = 0; i < boneOfNode.Length; i++ ) boneOfNode[i] = Math.Max( boneOfNode[i], 0 );
 		return boneOfNode;
+	}
+
+	/// <summary>
+	/// The bones to keep of a skeleton too big for byte indices: all that vertices hang on, with their ancestors, less as many
+	/// ends as there are too many. Ends with little on them go first, above all those of long rows: a skirt or a tentacle still
+	/// bends without its last bit.
+	/// </summary>
+	static bool[] Choose( IReadOnlyList<ModelNode> nodes, IEnumerable<MeshVertices> meshes )
+	{
+		var load = new float[nodes.Count];
+		foreach ( var vertices in meshes )
+			for ( int i = 0; i < (vertices.BoneIndices?.Length ?? 0); i++ ) load[vertices.BoneIndices[i]] += vertices.BoneWeights[i];
+
+		var keep = new bool[nodes.Count];
+		var children = new int[nodes.Count];
+		for ( int i = 0; i < nodes.Count; i++ )
+			for ( int n = load[i] > 0 ? i : -1; n >= 0 && !keep[n]; n = nodes[n].Parent )
+			{
+				keep[n] = true;
+				if ( nodes[n].Parent >= 0 ) children[nodes[n].Parent]++;
+			}
+
+		// How many bones hang one below the other down to this one, without a fork.
+		int Row( int bone )
+		{
+			int length = 1;
+			for ( int p = nodes[bone].Parent; p >= 0 && children[p] == 1 && length < nodes.Count; p = nodes[p].Parent ) length++;
+			return length;
+		}
+
+		for ( int count = keep.Count( k => k ); count > MaxBones; count-- )
+		{
+			int end = Enumerable.Range( 0, nodes.Count ).Where( i => keep[i] && children[i] == 0 && nodes[i].Parent >= 0 ).DefaultIfEmpty( -1 ).MinBy( i => i < 0 ? 0 : load[i] / Row( i ) );
+			if ( end < 0 ) break;
+			keep[end] = false;
+			children[nodes[end].Parent]--;
+			load[nodes[end].Parent] += load[end];
+		}
+		return keep;
 	}
 }
 
@@ -306,12 +349,14 @@ static class He2Models
 	/// <summary>
 	/// Shut eyelids, the mouth for the other side of the face, wreckage and motion blur wait until the game needs them.
 	/// Rouge has one mouth only, and it is called the right one: a right mouth waits when there is a left one too.
+	/// So do the other faces, eyes and teeth of some characters of Sonic Frontiers, as its visibility animations start. Sage's
+	/// blue eyes lie over her red ones, and her materials are those of the times when they are hidden.
 	/// </summary>
 	public static bool StartsHidden( string group, IEnumerable<string> all ) =>
 		HiddenAtFirst.Any( word => group.Contains( word, StringComparison.OrdinalIgnoreCase ) )
 		|| group.Contains( "mouthR", StringComparison.OrdinalIgnoreCase ) && all.Any( g => g.Contains( "mouthL", StringComparison.OrdinalIgnoreCase ) );
 
-	static readonly string[] HiddenAtFirst = ["eyelid", "_brk", "break", "blur"];
+	static readonly string[] HiddenAtFirst = ["eyelid", "_brk", "break", "blur", "eye_mesh_blue", "Eye_circles", "Eye_gray", "Teeth_beast", "Surprise", "Smile", "Face_B", "Face_C", "timeball_fall", "Mesh_Open"];
 
 	/// <summary>A mesh too small to see, for the empty choice of a body group.</summary>
 	static Mesh Nothing( Material material )

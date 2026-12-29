@@ -19,6 +19,9 @@ public abstract partial class He2Mount : BaseGameMount
 	/// <summary>Which game this is, for format and gameplay differences.</summary>
 	public abstract He2Game Game { get; }
 
+	/// <summary>What the fields in this game's object and settings files are called and where they lie: the files don't say it themselves.</summary>
+	public RflTemplates Templates => Game == He2Game.Frontiers ? FrontiersTemplates.Get() : SxsgTemplates.Get();
+
 	/// <summary>Folder holding the game's HE2 data, relative to the install.</summary>
 	protected virtual string DataFolder => "image/x64/raw";
 

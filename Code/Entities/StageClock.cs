@@ -31,6 +31,40 @@ public sealed class StageClock : GameObjectSystem<StageClock>
 
 	internal void Add( StageObject o ) => ranged.Add( new Entry( o, o.WorldPosition ) );
 
+	/// <summary>
+	/// Lets everything in a finished stage begin asleep that is out of reach of the places where one appears. An island has up
+	/// to 38,436 objects and about 40 of them near the start: waking them all took seconds in a single frame, and putting them
+	/// to sleep again took many more.
+	/// </summary>
+	internal static void Rest( GameObject root )
+	{
+		var places = root.GetComponentsInChildren<SpawnPoint>( true ).Select( p => p.WorldPosition ).ToList();
+		if ( root.GetComponent<StageInfo>( true ) is { HasStart: true } info ) places.Add( info.Start.Position );
+		if ( places.Count == 0 ) return;
+		foreach ( var it in root.GetComponentsInChildren<StageObject>( true ).ToArray() )
+		{
+			float reach = (it.Range + it.Spare) * He2Space.Scale;
+			if ( it.Range <= 0 || places.Any( p => p.DistanceSquared( it.WorldPosition ) < reach * reach ) ) continue;
+			it.Asleep = true;
+			it.GameObject.Enabled = false;
+		}
+	}
+
+	/// <summary>
+	/// Wakes everything that belongs to a place at once, for somebody who is put there from afar. One after the other, a rail
+	/// could have taken him before what pushes him along it is there.
+	/// </summary>
+	internal static void WakeNear( Scene scene, Vector3 place )
+	{
+		var all = Get( scene ).ranged;
+		for ( int i = 0; i < all.Count; i++ )
+		{
+			var (it, home) = all[i];
+			float range = it.IsValid() && it.Asleep ? it.Range * RangeScale * He2Space.Scale : 0;
+			if ( range > 0 && home.DistanceSquared( place ) < range * range ) it.Wake();
+		}
+	}
+
 	/// <summary>How many objects have a range, and how many of them sleep.</summary>
 	public (int All, int Asleep) Count => (ranged.Count, ranged.Count( e => e.Object.IsValid() && e.Object.Asleep ));
 
@@ -86,11 +120,23 @@ public sealed class StageClock : GameObjectSystem<StageClock>
 		{
 			if ( player.IsProxy ) continue;
 			var character = player.GetComponent<PlayableCharacter>();
+			// A rail holds whoever grinds too high up for a look below the feet.
+			if ( player.GetComponent<IStageActor>() is { Rail: { } rail } grinder )
+			{
+				Tell( rail.GetComponentInParent<StageGimmick>(), grinder );
+				continue;
+			}
 			var up = character.IsValid() ? character.Up : Vector3.Up;
 			var feet = character.IsValid() ? character.Feet : player.WorldPosition;
 			var trace = Scene.Trace.Sphere( 0.1f * He2Space.Scale, feet + up * 0.3f * He2Space.Scale, feet - up * 0.15f * He2Space.Scale ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
 			if ( !trace.Hit || !trace.GameObject.IsValid() || trace.GameObject.GetComponentInParent<StageGimmick>() is not { } first ) continue;
 			if ( StageActor.Of( player.GameObject ) is not { } who ) continue;
+			Tell( first, who );
+		}
+
+		static void Tell( StageGimmick first, IStageActor who )
+		{
+			if ( !first.IsValid() ) return;
 			foreach ( var gimmick in first.GetComponents<StageGimmick>().ToArray() ) gimmick.StoodOn( who );
 		}
 	}

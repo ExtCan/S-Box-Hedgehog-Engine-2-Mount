@@ -75,22 +75,31 @@ public static class AcbCommandCode
 	// Parameters (Sequence / Track / Synth command lists).
 	public const int Pitch = 5;              // s16 cents, additive along the path
 	public const int PitchRandom = 8;        // u16 cents, random offset of up to this much either way
+	public const int StartDelay = 9;         // u16 ms (Sonic Frontiers only)
 	public const int PanAngle = 11;          // s16, 0.1 degree
+	public const int PanVolume = 16;         // u16 / 10000: what the placed sound sends to the speakers around the listener
 	public const int Mute = 33;              // u8
 	public const int EnvelopeAttack = 36;    // u16 ms, u16 curve (unverified)
 	public const int EnvelopeHold = 37;      // u32 ms (unverified)
 	public const int EnvelopeDecay = 38;     // u16 ms, u16 curve (unverified)
 	public const int EnvelopeSustain = 39;   // u16 level / 10000 (unverified)
 	public const int EnvelopeRelease = 40;   // u16 ms, u16 curve [V vs CSB eg_rel]
-	public const int PlayChance = 43;        // u8 percent: the sequence only plays this often (50 on Shadow's action voices)
+	public const int PlayChance = 43;        // u8 percent: the sequence or track only plays this often (50 on Shadow's action voices)
 	public const int PitchWithRandom = 60;   // s16 cents, u16 random range cents (equivalent to 5 + 8)
-	public const int Category = 65;          // u32 ACF category id [V]
+	public const int Category = 65;          // u32 ACF category ids, the main one first [V]
 	public const int MinDistance = 68;       // f32
 	public const int MaxDistance = 69;       // f32
-	public const int PanType = 70;           // u8: 0 pan3D, 1 3D positioning, 2 auto (unverified)
+	public const int PanType = 70;           // u8: 0 flat, 1 placed in the world, 2 placed when it plays somewhere there
+	public const int DistanceControl = 75;   // u16: the AISAC control that follows the distance to the listener, 0xFFFF = none
 	public const int CueLimit = 79;          // u16 count, u16 limit group of the sheet, u8 kind: at most count plays of the group at once
+	public const int CentreLevel = 83;       // u16 / 10000: what goes to the centre speaker on top; 84 on tracks
+	public const int CentreLevelTrack = 84;
+	public const int VolumePercent = 87;     // u16 percent. 87 to 89 are how sheets before 146 and 148 (Sonic Frontiers) say it
+	public const int VolumeRandomPercent = 88; // u16 percent: somewhere between that much less and the full volume
+	public const int VolumeWithRandomPercent = 89; // u16 percent, u16 random range either way
 	public const int ComboTime = 94;         // u32 ms, then 10 zero bytes: only on the one combo-sequential sequence (sd_multi_lock, 1000) (unverified)
 	public const int BusSend = 111;          // u16 StringValue index, u16 level / 10000 [V]
+	public const int Retrigger = 120;        // u16 ms: the cue doesn't start again this soon after its last start
 	public const int MaxPitchHint = 121;     // s16 cents: precomputed maximum pitch; never applied
 	public const int Volume = 146;           // f32 linear
 	public const int VolumeWithRandom = 148; // f32 volume, f32 random range either way
@@ -100,13 +109,14 @@ public static class AcbCommandCode
 	public const int StartOffset = 997;      // u32 ms the track's timeline starts at, u16 [D: _enm_mecha_foot Length]
 	public const int LoopEnd = 1199;         // u16 loop id, ... jump back to the matching 1201
 	public const int LoopStart = 1201;       // u16 loop id, u16 count (0xFFFF = infinite)
-	public const int NoteOff = 1000;         // stop the track's voices (vgmstream name; unused in SxSG)
+	public const int NoteOff = 1000;         // stop the track's voices (vgmstream name; in no sheet of either game)
 	public const int NoteOn = 2000;          // u16 kind (2 synth, 3 sequence), u16 index [V]
 	public const int Wait = 2001;            // u32 ms
-	public const int NoteOnWithNo = 2003;    // u16 kind, u16 index, ... (vgmstream name; unused in SxSG)
-	public const int NoteOnWithDuration = 2004; // u16 kind, u16 index, u32 ms (vgmstream name; unused in SxSG)
+	public const int NoteOnWithNo = 2003;    // u16 kind, u16 index, ... (vgmstream name; one track of Sonic Frontiers, none in SxSG)
+	public const int NoteOnWithDuration = 2004; // u16 kind, u16 index, u32 ms (vgmstream name; in no sheet of either game)
 	public const int WaitDetail = 2005;      // u16 after every 2001 (0/150/190); does not count in Cue.Length (unverified)
 	public const int TrackEnd = 4000;        // stops the voices this track started [D: _enm_mecha_foot Length]
+	public const int BlockEnd = 4050;        // the block of music this track belongs to is over
 }
 
 /// <summary>An ACB bus send (command 111): a DSP bus of the ACF (by name) and a level in 0..1.</summary>
@@ -191,7 +201,10 @@ public sealed class AcbEnvelope
 
 /// <summary>
 /// The playback parameters one command list sets (one Sequence, Track or Synth). Unset values are null / empty; the
-/// raw list stays available in <see cref="Commands"/> for codes not interpreted here (72, 75, 78, 83, 85, 108, 120 and the 2005 timeline detail; meanings unknown).
+/// raw list stays available in <see cref="Commands"/> for codes not interpreted here: 14 (how directional a panned sound is), 31, 32 and
+/// 64 (filters), 12, 61 and 62 (random pans), 74 (how strong the Doppler effect is), 78 and 128 (controls that follow the direction to
+/// the listener), 85 and 86 (level of the bass speaker), and 34, 72, 81, 82, 93, 108, 117, 122 and the 2005 timeline detail, whose
+/// meanings are unknown.
 /// </summary>
 public sealed class AcbParameters
 {
@@ -199,10 +212,10 @@ public sealed class AcbParameters
 
 	public IReadOnlyList<AcbCommand> Commands { get; }
 
-	/// <summary>Linear volume factor (146, or the base of 148).</summary>
+	/// <summary>Linear volume factor (146, or the base of 148; 87 to 89 in older sheets).</summary>
 	public float? Volume { get; }
 
-	/// <summary>Random volume range either way (second value of 148), 0 when unset.</summary>
+	/// <summary>Random volume range either way (second value of 148 and 89), 0 when unset.</summary>
 	public float VolumeRandomRange { get; }
 
 	/// <summary>Pitch in cents (5, plus the base of 60), 0 when unset.</summary>
@@ -214,14 +227,26 @@ public sealed class AcbParameters
 	/// <summary>3D pan angle in degrees (11; -29.9 / +29.9 on stereo pairs built from two mono waves).</summary>
 	public float? PanAngle { get; }
 
-	/// <summary>70: 0 pan3D, 1 3D positioning, 2 auto (CRI CriAtomExPanType numbering, unverified).</summary>
+	/// <summary>16, null = unset (1). Sonic Frontiers' voice lines set 0 and have a <see cref="CentreLevel"/> instead: they come from the centre speaker only.</summary>
+	public float? PanVolume { get; }
+
+	/// <summary>83 and 84, null = unset (0).</summary>
+	public float? CentreLevel { get; }
+
+	/// <summary>70: 0 flat (also when unset), 1 placed in the world, 2 placed when the cue plays somewhere there, else flat.</summary>
 	public int? PanType { get; }
 
 	/// <summary>3D attenuation distances (68, 69); metres in HE2 units (unverified).</summary>
 	public float? MinDistance { get; }
 	public float? MaxDistance { get; }
 
-	/// <summary>ACF category ids (65); SxSG: bgm 0, se 1, voice 2, event 3, se_slo 4, se2 5, system_se 6, system_se1 11.</summary>
+	/// <summary>75, null = unset. Counted from <see cref="AcbCueSheet.FirstControl"/>; see <see cref="CuePlanVoice.DistanceControl"/>.</summary>
+	public int? DistanceControl { get; }
+
+	/// <summary>
+	/// ACF category ids (65), the main one first; SxSG: bgm 0, se 1, voice 2, event 3, se_slo 4, se2 5, system_se 6, system_se1 11.
+	/// Sonic Frontiers gives most cues a second, narrower one (<c>se</c> and <c>system_se</c>).
+	/// </summary>
 	public IReadOnlyList<int> Categories { get; }
 
 	public IReadOnlyList<AcbBusSend> BusSends { get; }
@@ -231,10 +256,16 @@ public sealed class AcbParameters
 
 	public AcbEnvelope Envelope { get; }
 
-	/// <summary>43: chance in percent that the sequence plays at all, null = always.</summary>
+	/// <summary>43: chance in percent that the sequence or track plays at all, null = always.</summary>
 	public int? PlayChance { get; }
 
-	/// <summary>79: at most this many plays of <see cref="CueLimitGroup" (an id inside the sheet) at once; 0 = no limit.</summary>
+	/// <summary>9: the synth starts this much after its noteOn.</summary>
+	public int StartDelayMs { get; }
+
+	/// <summary>120: a second start of the cue this soon after the first does nothing; a few milliseconds on most cues, so that two in one frame don't add up.</summary>
+	public int RetriggerMs { get; }
+
+	/// <summary>79: at most this many plays of <see cref="CueLimitGroup"/> (an id inside the sheet) at once; 0 = no limit.</summary>
 	public int CueLimit { get; }
 	public int CueLimitGroup { get; } = -1;
 
@@ -253,23 +284,32 @@ public sealed class AcbParameters
 		var categories = new List<int>();
 		var sends = new List<AcbBusSend>();
 		int? attack = null, attackCurve = null, hold = null, decay = null, decayCurve = null, release = null, releaseCurve = null;
-		float? sustain = null;
+		float? sustain = null, volume = null;
 		foreach ( var c in commands )
 		{
 			switch ( c.Code )
 			{
-				case AcbCommandCode.Volume: Volume = (Volume ?? 1) * c.F32(); break;
-				case AcbCommandCode.VolumeWithRandom: Volume = (Volume ?? 1) * c.F32(); VolumeRandomRange += c.F32( 4 ); break;
+				case AcbCommandCode.Volume: volume = (volume ?? 1) * c.F32(); break;
+				case AcbCommandCode.VolumeWithRandom: volume = (volume ?? 1) * c.F32(); VolumeRandomRange += c.F32( 4 ); break;
+				case AcbCommandCode.VolumePercent: volume = (volume ?? 1) * c.U16() / 100f; break;
+				case AcbCommandCode.VolumeRandomPercent: volume ??= 1; VolumeRandomRange += c.U16() / 100f; break;
+				case AcbCommandCode.VolumeWithRandomPercent: volume = (volume ?? 1) * c.U16() / 100f; VolumeRandomRange += c.U16( 2 ) / 100f; break;
 				case AcbCommandCode.Pitch: PitchCents += c.S16(); break;
 				case AcbCommandCode.PitchRandom: PitchRandomCents += c.U16(); break;
 				case AcbCommandCode.PitchWithRandom: PitchCents += c.S16(); PitchRandomCents += c.U16( 2 ); break;
 				case AcbCommandCode.PanAngle: PanAngle = (PanAngle ?? 0) + c.S16() / 10f; break;
+				case AcbCommandCode.PanVolume: PanVolume = c.U16() / 10000f; break;
+				case AcbCommandCode.CentreLevel:
+				case AcbCommandCode.CentreLevelTrack: CentreLevel = c.U16() / 10000f; break;
 				case AcbCommandCode.PanType: PanType = c.U8(); break;
 				case AcbCommandCode.MinDistance: MinDistance = c.F32(); break;
 				case AcbCommandCode.MaxDistance: MaxDistance = c.F32(); break;
-				case AcbCommandCode.Category: categories.Add( (int)c.U32() ); break;
+				case AcbCommandCode.DistanceControl: DistanceControl = c.U16() == 0xFFFF ? null : c.U16(); break;
+				case AcbCommandCode.Category: for ( int at = 0; at + 4 <= c.Size; at += 4 ) categories.Add( (int)c.U32( at ) ); break;
 				case AcbCommandCode.Mute: Muted |= c.U8() != 0; break;
 				case AcbCommandCode.PlayChance: PlayChance = c.U8(); break;
+				case AcbCommandCode.StartDelay: StartDelayMs = c.U16(); break;
+				case AcbCommandCode.Retrigger: RetriggerMs = c.U16(); break;
 				case AcbCommandCode.CueLimit: CueLimit = c.U16(); CueLimitGroup = c.U16( 2 ); break;
 				case AcbCommandCode.MaxPitchHint: MaxPitchHint = c.S16(); break;
 				case AcbCommandCode.ComboTime: ComboTimeMs = (int)c.U32(); break;
@@ -287,6 +327,7 @@ public sealed class AcbParameters
 				case AcbCommandCode.EnvelopeRelease: release = c.U16(); releaseCurve = c.U16( 2 ); break;
 			}
 		}
+		Volume = volume;
 		Categories = categories.Count > 0 ? categories : Array.Empty<int>();
 		BusSends = sends.Count > 0 ? sends : Array.Empty<AcbBusSend>();
 		if ( attack != null || hold != null || decay != null || sustain != null || release != null )

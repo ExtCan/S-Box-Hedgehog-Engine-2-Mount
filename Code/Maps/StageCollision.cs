@@ -20,7 +20,7 @@ public enum StageVolumeKind
 	Camera,
 }
 
-/// <summary>Places the collision of a stage's point clouds (<c>.pccol</c>).</summary>
+/// <summary>Places the collision of a stage's point clouds (<c>.pccol</c>), and the ground of an island (<c>.heightfield</c>).</summary>
 sealed class StageCollision
 {
 	readonly record struct Placement( PointCloudInstance Instance, string Model, StageVolumeKind Kind );
@@ -28,6 +28,8 @@ sealed class StageCollision
 	readonly StageBuild stage;
 	readonly List<PacEntry> clouds;
 	readonly List<Placement>[] placed;
+	readonly PacEntry groundFile;
+	readonly HeightField ground;
 
 	/// <summary>The models to load before placing.</summary>
 	public IEnumerable<string> Models => placed.SelectMany( p => p ).Select( p => p.Model );
@@ -36,12 +38,20 @@ sealed class StageCollision
 	public StageCollision( StageBuild stage )
 	{
 		this.stage = stage;
+		groundFile = stage.OfExtension( "heightfield" ).FirstOrDefault();
+		if ( groundFile is not null ) ground = stage.Read( groundFile, HeightField.Read );
 		clouds = stage.OfExtension( "pccol" );
+		// A row with ground of its own doesn't use that of the stage it borrows the scenery from.
+		if ( stage.Archives.CollisionArchives is { Count: > 0 } own )
+		{
+			var archives = own.Select( stage.Host.Library.Get ).ToHashSet();
+			clouds.RemoveAll( c => !archives.Contains( c.Archive ) );
+		}
 		placed = new List<Placement>[clouds.Count];
 		var instances = clouds.Select( c => stage.Read( c, d => PointCloud.Read( d ) )?.Instances ?? [] ).ToList();
 		var files = instances.SelectMany( i => i ).Select( i => i.ResourceName ).Distinct()
 			.Select( n => (Name: n, File: LevelResources.ResolveCollision( n, file => stage.Find( file[..file.LastIndexOf( '.' )], LevelResources.CollisionExtension ) )) )
-			.Where( f => f.File is not null ).ToList();
+			.Where( f => f.File is not null && stage.Row.Uses( f.File.Name, LevelResources.CollisionExtension ) ).ToList();
 		var kinds = new StageVolumeKind[files.Count][];
 		Sandbox.Utility.Parallel.For( 0, files.Count, i => kinds[i] = stage.Read( files[i].File, d => CollisionModel.KindsOf( BulletMesh.Read( d ) ) ) ?? [] );
 
@@ -60,6 +70,7 @@ sealed class StageCollision
 	public void Place()
 	{
 		var root = new GameObject( stage.Root, true, "Collision" );
+		if ( ground is not null ) IslandGround.Place( root, stage.Host.Asset( MountPaths.Of( groundFile, ".heightfield" ) ), ground );
 		for ( int i = 0; i < clouds.Count; i++ )
 		{
 			if ( placed[i].Count == 0 ) continue;

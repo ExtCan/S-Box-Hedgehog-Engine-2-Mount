@@ -1,16 +1,21 @@
 namespace HedgehogEngine2.Characters;
 
+using System;
 using System.IO;
 using HedgehogEngine2.Formats;
 
-/// <summary>Reads the numbers of one struct of the player's parameters. A missing field is an error, never a guess.</summary>
-public readonly struct RuleReader( RflObject root, string prefix )
+/// <summary>
+/// Reads the numbers of one struct of the player's parameters. A missing field is an error, never a guess. A game that has
+/// some of them elsewhere answers for those itself, with NaN for everything it leaves to the file.
+/// </summary>
+public readonly struct RuleReader( RflObject root, string prefix, Func<string, float> instead = null )
 {
 	public float this[string field]
 	{
 		get
 		{
-			float value = root.GetFloat( prefix + field, float.NaN );
+			float value = instead?.Invoke( field ) ?? float.NaN;
+			if ( float.IsNaN( value ) ) value = root.GetFloat( prefix + field, float.NaN );
 			return float.IsNaN( value ) ? throw new InvalidDataException( $"The player parameters have no {prefix}{field}" ) : value;
 		}
 	}
@@ -26,10 +31,12 @@ public sealed class ShadowRules
 
 	/// <param name="root">The contents of player_common.rfl.</param>
 	/// <param name="mode">One of <see cref="Forward"/>, <see cref="Side"/>, <see cref="Boss"/>, <see cref="WhiteSpace"/>.</param>
-	public ShadowRules( RflObject root, string mode )
+	/// <param name="frontiers">Set for the players of Sonic Frontiers, see <see cref="FrontiersRules.Read"/>.</param>
+	public ShadowRules( RflObject root, string mode, FrontiersRules frontiers = null )
 	{
-		if ( root is null ) throw new System.ArgumentNullException( nameof( root ) );
-		RuleReader Of( string name ) => new( root, $"{mode}.{name}." );
+		if ( root is null ) throw new ArgumentNullException( nameof( root ) );
+		Frontiers = frontiers;
+		RuleReader Of( string name, string place = null ) => new( root, (place ?? $"{mode}.{name}") + ".", frontiers is null ? null : field => frontiers.StandIn( $"{name}.{field}" ) );
 		Common = new( Of( "common" ) );
 		Speed = new( Of( "speed" ) );
 		Rotation = new( Of( "rotation" ) );
@@ -48,6 +55,7 @@ public sealed class ShadowRules
 		Fall = new( Of( "fall" ) );
 		Homing = new( Of( "homingAttack" ) );
 		Rebound = new( Of( "homingrebound" ) );
+		SpringFall = new( Of( "springfall" ) );
 		JumpDash = new( Of( "jumpdash" ) );
 		Stomp = new( Of( "stomping" ) );
 		Slide = new( Of( "sliding" ) );
@@ -62,10 +70,12 @@ public sealed class ShadowRules
 		Damage = new( Of( "damage" ) );
 		Dead = new( Of( "dead" ) );
 		TimeStop = new( Of( "timestop" ) );
-		Spear = new( new( root, "common.chaosspear.normal." ) );
-		LimitedSpeed = new RuleReader( root, "common.etc." )["limitMoveMaxSpeed"];
+		Spear = new( Of( "chaosspear", "common.chaosspear.normal" ) );
+		LimitedSpeed = Of( "etc", "common.etc" )["limitMoveMaxSpeed"];
 	}
 
+	/// <summary>What only the players of Sonic Frontiers have; null for Shadow.</summary>
+	public FrontiersRules Frontiers { get; }
 	public CommonRules Common { get; }
 	public SpeedRules Speed { get; }
 	public RotationRules Rotation { get; }
@@ -85,6 +95,8 @@ public sealed class ShadowRules
 	public FallRules Fall { get; }
 	public HomingRules Homing { get; }
 	public ReboundRules Rebound { get; }
+	/// <summary>The fall after a spring that throws hardly sideways.</summary>
+	public SpringFallRules SpringFall { get; }
 	public JumpDashRules JumpDash { get; }
 	public StompRules Stomp { get; }
 	public SlideRules Slide { get; }
@@ -225,15 +237,20 @@ public sealed class ShadowRules
 			WeakAttackDownTimeForStomp = r["sonicBounceWeak.attackDownTimeForStomp"];
 	}
 
-	public sealed class ReboundRules( RuleReader r )
+	public class ReboundRules( RuleReader r )
 	{
 		public readonly float MaxParallelSpeed = r["maxParallelSpeed"], ParallelAccel = r["parallelAccel"],
 			ParallelBrake = r["parallelBrake"], HorzDamper = r["horzDamper"], TurnSpeed = r["turnSpeed"];
 	}
 
+	public sealed class SpringFallRules( RuleReader r ) : ReboundRules( r )
+	{
+		public readonly float ThresholdHorzSpeed = r["thresholdHorzSpeed"];
+	}
+
 	public sealed class JumpDashRules( RuleReader r )
 	{
-		public readonly float Speed = r["speed"], KeepVelocityTime = r["keepVelocityTime"], BrakeTime = r["brakeTime"];
+		public readonly float Speed = r["speed"], KeepVelocityTime = r["keepVelocityTime"], BrakeTime = r["brakeTime"], Damper = r["damper"];
 	}
 
 	public sealed class StompRules( RuleReader r )

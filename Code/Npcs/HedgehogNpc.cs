@@ -11,7 +11,7 @@ namespace HedgehogEngine2;
 /// Everyone in the game who isn't played: enemies and friendly characters. Shows the model with its state machine, starts
 /// the effects and sounds its clips ask for, and runs what the NPC does as a routine (see <see cref="NpcRoutine"/>).
 /// </summary>
-public abstract class HedgehogNpc : BaseNpc
+public abstract class HedgehogNpc : BaseNpc, IFromGame
 {
 	/// <summary>Name in <see cref="NpcCatalogue"/>.</summary>
 	[Property] public string Kind { get; set; } = "";
@@ -31,8 +31,13 @@ public abstract class HedgehogNpc : BaseNpc
 	NpcKind info;
 	internal NpcKind Info => info ??= NpcCatalogue.Find( Kind );
 
-	protected He2Mount Mount => mount ??= NpcFiles.Mount;
+	protected He2Mount Mount => mount ??= NpcFiles.MountOf( Info );
 	He2Mount mount;
+	string IFromGame.Game => Info?.Game;
+
+	/// <summary>How things fall in its game.</summary>
+	private protected StageRules Rules => rules ??= StageRules.Of( Mount );
+	StageRules rules;
 
 	/// <summary>The archive with its files.</summary>
 	protected PacArchive Home => home ??= Mount?.Library.Get( Info?.Archive ?? "" );
@@ -52,12 +57,29 @@ public abstract class HedgehogNpc : BaseNpc
 
 	protected Vector3 Middle => WorldPosition + WorldRotation.Up * Size.z;
 
+	/// <summary>What the children are called that show what it stands on, and these.</summary>
+	internal const string Piece = "piece";
+	protected IEnumerable<ModelRenderer> Under => GameObject.Children.Where( c => c.Name == Piece ).Select( c => c.GetComponent<ModelRenderer>( true ) ).Where( r => r.IsValid() );
+
 	protected override void OnStart()
 	{
 		Body = GetComponent<Rigidbody>();
-		Mover = new NpcMover( this, Size.x, Size.z + Size.y / 2 );
+		Mover = new NpcMover( this, Size.x, Size.z + Size.y / 2 ) { Gravity = Rules.Gravity };
 		if ( Motion.IsValid() ) Motion.Happened += Heard;
 		base.OnStart();
+		if ( !Application.IsHeadless ) ReadEffects();
+	}
+
+	/// <summary>
+	/// An explosion that has to be read first comes too late, so all its effects are read when it appears. Its picture in the menu
+	/// needs none of them.
+	/// </summary>
+	async void ReadEffects()
+	{
+		if ( Info is not { } kind || Mount is not { } mount || Home is not { } files ) return;
+		var own = files.OfExtension( "cemt" ).Select( e => e.Name ).Where( n => n.StartsWith( $"ef_en_{kind.Short}_", StringComparison.OrdinalIgnoreCase ) );
+		try { await He2Effects.Preload( mount, files, [.. own, .. kind.Effects] ); }
+		catch ( Exception e ) { Log.Warning( $"{kind.Name}: its effects can't be read ahead: {e.Message}" ); }
 	}
 
 	protected override void OnDisabled()
@@ -86,6 +108,25 @@ public abstract class HedgehogNpc : BaseNpc
 	protected override void OnPreRender()
 	{
 		if ( Weapon.IsValid() && Motion.IsValid() ) Weapon.WorldTransform = WeaponPlace;
+		MakeRoom( Renderer, ref flesh );
+	}
+	float? flesh;
+
+	/// <summary>
+	/// Tells the engine how much room a model takes. It takes the box around the bones for all of it, and what has its box out of
+	/// sight, or one too small to see, isn't drawn: The End is a ball of 76 metres around a single point.
+	/// </summary>
+	internal static void MakeRoom( SkinnedModelRenderer renderer, ref float? flesh )
+	{
+		if ( renderer.IsValid() && renderer.SceneModel is { } shown && renderer.Model is { } model ) shown.Bounds = renderer.Bounds.Grow( flesh ??= Flesh( model ) );
+	}
+
+	/// <summary>How far a model sticks out of the box around its bones.</summary>
+	static float Flesh( Model model )
+	{
+		var bones = BBox.FromPoints( model.Bones.AllBones.Select( b => model.GetBoneTransform( b.Index ).Position ) );
+		var (low, high) = (bones.Mins - model.Bounds.Mins, model.Bounds.Maxs - bones.Maxs);
+		return MathF.Max( 0, MathF.Max( MathF.Max( low.x, MathF.Max( low.y, low.z ) ), MathF.Max( high.x, MathF.Max( high.y, high.z ) ) ) );
 	}
 
 	// ---------------------------------------------------------------- what it does
@@ -103,7 +144,7 @@ public abstract class HedgehogNpc : BaseNpc
 		{
 			if ( !entry.Name.EndsWith( "_vanish", StringComparison.OrdinalIgnoreCase ) ) continue;
 			var file = MirageAnimationFile.Read( entry.Read(), MirageAnimationKind.Material );
-			foreach ( var own in He2MaterialMotion.CopyFor( Renderer, file.Target ) ) own.Show( file, 0, false );
+			foreach ( var shown in Under.Prepend( Renderer ) ) foreach ( var own in He2MaterialMotion.CopyFor( shown, file.Target ) ) own.Show( file, 0, false );
 		}
 	}
 	bool whole;
@@ -121,6 +162,8 @@ public abstract class HedgehogNpc : BaseNpc
 		if ( !this.IsValid() ) return;
 		if ( Dying && Networking.IsHost ) Routine.Step();
 		if ( !this.IsValid() ) return;
+		// Picked up in the middle of a blow it lets go of it, and with it of the blow's effects.
+		if ( Carried && Routine.Busy && !Dying && Networking.IsHost ) BreakOff();
 		if ( !whole && Motion.IsValid() && Motion.Ready ) { whole = true; if ( !Application.IsHeadless ) StayWhole(); }
 		clips?.Step( Time.Delta );
 		Humming();
@@ -129,6 +172,13 @@ public abstract class HedgehogNpc : BaseNpc
 
 	protected override void OnCarryStarted( GameObject carrier ) => held = true;
 	protected override void OnCarryStopped( GameObject carrier ) => held = false;
+
+	/// <summary>Drops what it was doing and hangs there as when nothing happens.</summary>
+	private protected virtual void BreakOff()
+	{
+		Routine.Start( null );
+		if ( Motion.IsValid() && Motion.Ready && Info?.Idle is { Length: > 0 } idle ) Show( idle );
+	}
 
 	/// <summary>Plays a routine as its death and disappears after it. Return it from <c>BeginDeathSequence</c>.</summary>
 	protected bool DieWith( IEnumerator how )
@@ -165,6 +215,9 @@ public abstract class HedgehogNpc : BaseNpc
 	{
 		if ( Motion.State != state && Has( state ) ) Motion.SetState( state, false, fade );
 	}
+
+	/// <summary>As fast as the clip that plays carries the body, units per second. In Sonic Frontiers most clips do.</summary>
+	protected Vector3 ClipSpeed => WorldRotation * Motion.RootMotion.Position / MathF.Max( Time.Delta, 0.001f );
 
 	protected bool Has( string state ) => Motion?.Player?.Machine?.FindState( state ) is not null;
 
@@ -204,12 +257,23 @@ public abstract class HedgehogNpc : BaseNpc
 			if ( e.Kind == MotionEventKind.Leave ) return;
 			marks.Add( trigger.Name ?? "" );
 			Marked( trigger.Name ?? "" );
+			if ( Info?.Game == FrontiersCatalogue.Game ) Named( trigger.TriggerType, trigger.Name ?? "" );
 			return;
 		}
 		if ( Application.IsHeadless ) return;
 		clips ??= new ClipEffects( Motion, () => NpcFiles.Effects( Mount, Home, Info?.Machine ), entry => He2Effects.Play( Renderer, Mount, Home, entry ),
 			cue => He2Audio.PlayOn( Mount, cue, GameObject, Vector3.Up * Size.z, 1, Home ) );
 		clips.Heard( e );
+	}
+
+	/// <summary>In Sonic Frontiers some of the marks for the code have the name of a sound or an effect in them.</summary>
+	void Named( string type, string name )
+	{
+		if ( Application.IsHeadless || Mount is null ) return;
+		if ( name.StartsWith( "EffectPlay_" ) ) { He2Effects.Play( Mount, Home, name[11..], WorldTransform ); return; }
+		var cue = name.StartsWith( "SE_" ) ? name[3..] : name.StartsWith( "SoundPlay_" ) ? name[10..] : type is "SE" or "se" ? name : null;
+		// One without an end would never be stopped.
+		if ( cue is not null && He2Audio.Find( Mount, cue, Home ).Cue?.IsInfinite == false ) He2Audio.PlayAt( Mount, cue, Middle, 1, Home );
 	}
 
 	/// <summary>Starts one of the sets of effects that no clip asks for: the game starts them from code. They end with the body.</summary>

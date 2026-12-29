@@ -1,15 +1,18 @@
 namespace HedgehogEngine2.Characters;
 
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using static MotionMath;
 
 public sealed partial class ShadowMotion
 {
-	/// <summary>How far from his feet a rail still catches him. Estimated.</summary>
+	/// <summary>How far from his feet a rail still catches Sonic. Estimated; for Shadow see CatchRail.</summary>
 	const float RailReach = 0.8f;
 	/// <summary>How fast he is pulled onto the middle of a rail (from the game's program).</summary>
 	const float RailPull = 10;
+	/// <summary>How far apart the ends of two rails that make one may be. Estimated.</summary>
+	const float RailJoint = 0.5f;
 	/// <summary>A rail he just left leaves him alone for this long. Estimated.</summary>
 	const float RailRestTime = 0.3f;
 	/// <summary>The pull while hopping between rails (from the game's program), and how long a hop takes (estimated).</summary>
@@ -45,8 +48,11 @@ public sealed partial class ShadowMotion
 		(railWay, railSpeed) = (speed < 0 ? -1 : 1, MathF.Abs( speed ));
 		rideLeft = path.Length;
 		Boosting = false;
-		Enter( MoveState.Ride, "DASHRING" );
+		Enter( MoveState.Ride, BoardClip );
 	}
+
+	/// <summary>Thrown by a jump board, along a path or freely. Shadow has a clip of his own for it.</summary>
+	string BoardClip => rules.Frontiers is null ? "JUMPBOARD" : "DASHRING";
 
 	void Hold( IMotionPath path, float distance )
 	{
@@ -54,7 +60,7 @@ public sealed partial class ShadowMotion
 		railDistance = distance;
 		railOffset = Position - path.At( distance ).Position;
 		Grounded = false;
-		noControl = 0;
+		if ( !pushed ) noControl = 0;
 		RefreshAir();
 	}
 
@@ -67,14 +73,28 @@ public sealed partial class ShadowMotion
 		Tell( MotionEventKind.Action, "GRIND" );
 	}
 
+	/// <summary>
+	/// A rail near enough to take him. Falling, Shadow reaches 1.5 m round his feet, as long as 3 m of the rail are left ahead of
+	/// him. In every other case it has to touch him: at the feet when he runs, over his head in the air, or round his middle.
+	/// </summary>
 	bool CatchRail()
 	{
-		if ( railRest > 0 || Rise( Velocity ) > 0 ) return false;
-		var path = world.Rail( Position, RailReach, out float distance );
-		if ( path is null || !path.Closed && (distance <= 0 || distance >= path.Length) ) return false;
-		float along = Vector3.Dot( Velocity, path.At( distance ).Forward );
-		// Straight down onto it: the way he looks counts.
-		if ( MathF.Abs( along ) < 1 ) along = Vector3.Dot( heading, path.At( distance ).Forward ) < 0 ? -1 : 1;
+		if ( railRest > 0 || !Can( MotionAbilities.Grinding ) ) return false;
+		if ( rules.Frontiers is not null ) return Rise( Velocity ) <= 0 && Take( Position, RailReach );
+		return !Grounded && Rise( Velocity ) < 0 && Take( Position, 1.5f, 3 )
+			|| Take( Grounded ? Position : Position + up * 1.2f, 0.3f ) || Take( centre, 0.55f );
+	}
+
+	bool Take( Vector3 from, float reach, float ahead = 0.01f )
+	{
+		var path = world.Rail( from, reach, out float distance );
+		if ( path is null ) return false;
+		var forward = path.At( distance ).Forward;
+		// Falling onto a slope doesn't turn him downhill: where he was going counts, or the way he looks if he came straight down.
+		float way = Vector3.Dot( Flat( Velocity, WorldUp ), forward );
+		if ( MathF.Abs( way ) < 1 ) way = Vector3.Dot( heading, forward );
+		float along = MathF.Max( MathF.Abs( Vector3.Dot( Velocity, forward ) ), 1 ) * (way < 0 ? -1 : 1);
+		if ( !path.Closed && (along < 0 ? distance : path.Length - distance) <= ahead ) return false;
 		StartGrind( path, distance, along );
 		return true;
 	}
@@ -85,6 +105,7 @@ public sealed partial class ShadowMotion
 		moved = true;
 		railDistance += railWay * speed * dt;
 		bool over = !rail.Closed && (railDistance < 0 || railDistance > rail.Length);
+		if ( over && State == MoveState.Grind && Join() ) over = false;
 		if ( rail.Closed && rail.Length > 0 ) railDistance -= MathF.Floor( railDistance / rail.Length ) * rail.Length;
 		var place = rail.At( Math.Clamp( railDistance, 0, rail.Length ) );
 		float off = railOffset.Length();
@@ -95,6 +116,25 @@ public sealed partial class ShadowMotion
 		Velocity = heading * speed;
 		if ( over ) LeavePath();
 		return !over;
+	}
+
+	/// <summary>
+	/// Goes on along the rail that begins where this one ends, if there is one: the game lays some out of short pieces, one on
+	/// each platform.
+	/// </summary>
+	bool Join()
+	{
+		var end = rail.At( railWay > 0 ? rail.Length : 0 );
+		var ahead = end.Forward * railWay;
+		if ( world.Rail( end.Position + ahead * RailJoint, RailJoint, out float distance ) is not { } next || next == rail ) return false;
+		var place = next.At( distance );
+		float turn = Vector3.Dot( place.Forward, ahead );
+		if ( MathF.Abs( turn ) < 0.8f || !next.Closed && (turn > 0 ? next.Length - distance : distance) < RailJoint ) return false;
+		// As far into it as he went past the end of the last one.
+		float past = MathF.Max( 0, railWay > 0 ? railDistance - rail.Length : -railDistance ) - RailJoint;
+		(rail, railWay) = (next, turn < 0 ? -1 : 1);
+		railDistance = Math.Clamp( distance + past * railWay, 0, next.Length );
+		return true;
 	}
 
 	void LeavePath()
@@ -131,13 +171,17 @@ public sealed partial class ShadowMotion
 		}
 		StartBoost();
 		float v = railSpeed;
-		if ( Boosting && v < rule.BoostSpeed ) v = MathF.Min( v + rule.AcceleForce * dt, rule.BoostSpeed );
-		float pull = -Rise( heading ) * rule.GravityForce * dt;
-		if ( pull <= 0 ) v = MathF.Max( v + pull, rule.Speed );
-		else if ( v < rule.MaxSpeed ) v = MathF.Min( v + pull, rule.MaxSpeed );
-		var stick = Flat( input.Stick, WorldUp );
-		if ( stick.Length() > 0.2f && Angle( stick, Flat( heading, WorldUp ) ) > 135 * ToRadians ) v = MathF.Max( v - rule.Brake * dt, rule.Speed );
-		if ( v > rule.MaxSpeed ) v = MathF.Max( MathF.Min( v, rule.MaxOverSpeed ) - rule.OverSpeedBrake * dt, rule.MaxSpeed );
+		if ( rules.Frontiers is not null ) v = FrontiersGrind( v, dt );
+		else
+		{
+			if ( Boosting && v < rule.BoostSpeed ) v = MathF.Min( v + rule.AcceleForce * dt, rule.BoostSpeed );
+			float pull = -Rise( heading ) * rule.GravityForce * dt;
+			if ( pull <= 0 ) v = MathF.Max( v + pull, rule.Speed );
+			else if ( v < rule.MaxSpeed ) v = MathF.Min( v + pull, rule.MaxSpeed );
+			var stick = Flat( input.Stick, WorldUp );
+			if ( stick.Length() > 0.2f && Angle( stick, Flat( heading, WorldUp ) ) > 135 * ToRadians ) v = MathF.Max( v - rule.Brake * dt, rule.Speed );
+			if ( v > rule.MaxSpeed ) v = MathF.Max( MathF.Min( v, rule.MaxOverSpeed ) - rule.OverSpeedBrake * dt, rule.MaxSpeed );
+		}
 		railSpeed = v;
 		if ( !Glide( dt, v ) ) Enter( MoveState.Fall, "GRIND_FALL" );
 	}
@@ -203,7 +247,29 @@ public sealed partial class ShadowMotion
 		if ( State == MoveState.Dead ) return;
 		// It sets people going on the ground: whoever jumps over that place, or off a rail in it, keeps their jump.
 		if ( launch.Grounded && State == MoveState.Jump ) return;
+		pushed = launch.Grounded;
+		if ( Riding && (pushed || Vector3.Distance( launch.Velocity, Velocity ) < 1) )
+		{
+			// On a rail it only sets the speed along it: some stages begin on one that lies in such a place. And what gives him the
+			// speed he has only takes the controls away.
+			float along = Vector3.Dot( launch.Velocity, rail?.At( railDistance ).Forward ?? default );
+			if ( State == MoveState.Grind && MathF.Abs( along ) > rules.Grind.Speed )
+				(railWay, railSpeed) = (along < 0 ? -1 : 1, MathF.Min( MathF.Abs( along ), rules.Grind.MaxOverSpeed ));
+			noControl = launch.NoControl;
+			return;
+		}
 		rail = null;
+		// Pushed on while he comes down onto a rail, he is on it at once and with all of that speed: some stages begin like
+		// this. A moment later he would only have what is left of it after he touched whatever carries the rail.
+		if ( pushed && !Grounded && launch.Velocity.Length() > rules.Grind.Speed )
+		{
+			(Velocity, heading) = (launch.Velocity, Unit( Flat( launch.Velocity, WorldUp ), heading ));
+			if ( CatchRail() )
+			{
+				noControl = launch.NoControl;
+				return;
+			}
+		}
 		if ( launch.Grounded && Grounded )
 		{
 			var along = Flat( launch.Velocity, groundNormal );
@@ -215,22 +281,143 @@ public sealed partial class ShadowMotion
 		}
 		if ( launch.From is { } from ) centre = from + up * (Radius + Skin);
 		if ( Grounded ) LeaveGround( Vector3.Zero );
+		// Nobody jumps off the ground any more once something has thrown him.
+		sinceGround = float.MaxValue;
 		Velocity = launch.Velocity;
 		var level = Flat( Velocity, WorldUp );
-		if ( level.LengthSquared() > 1 ) heading = Vector3.Normalize( level );
+		// He looks where he flies. Only a throw straight up leaves him looking where he looked.
+		if ( level.Length() > Velocity.Length() * 1e-3f ) heading = Vector3.Normalize( level );
 		noControl = launch.NoControl;
 		(keepDistance, keepTime, keptFrom) = (launch.KeepDistance, launch.KeepTime, centre);
+		route.Clear();
+		bool spring = launch.Route || launch.KeepDistance > 0;
+		if ( spring && rules.Frontiers is null )
+		{
+			float speed = Velocity.Length();
+			LayRoute( Velocity, speed < 0.1f ? 0 : MathF.Max( launch.KeepDistance / speed, launch.KeepTime ), launch.NoControl );
+		}
+		crossing = SidePath is not null && MathF.Abs( Vector3.Dot( Unit( Velocity, Vector3.Zero ), Across( SidePlace() ) ) ) > 0.1f;
 		Boosting = false;
 		RefreshAir();
-		railRest = MathF.Max( railRest, launch.NoControl );
-		Enter( MoveState.Launched, level.Length() > MathF.Abs( Rise( Velocity ) ) ? "DASHRING" : "SPRING_JUMP" );
+		if ( !pushed ) railRest = MathF.Max( railRest, launch.NoControl );
+		bool board = spring && !launch.Route && rules.Frontiers is null;
+		Enter( MoveState.Launched, board ? BoardClip : !spring && level.Length() > MathF.Abs( Rise( Velocity ) ) ? "DASHRING" : "SPRING_JUMP" );
 	}
 
+	/// <summary>
+	/// Hangs by his hands from something that carries him and says each time where he is. When it says no more he falls.
+	/// </summary>
+	public void Hang( Vector3 position, Vector3 facing, Vector3 upwards, Vector3 velocity, string pose )
+	{
+		if ( State == MoveState.Dead ) return;
+		if ( State != MoveState.Hang )
+		{
+			rail = null;
+			route.Clear();
+			Boosting = pushed = false;
+			if ( Grounded ) LeaveGround( Vector3.Zero );
+			sinceGround = float.MaxValue;
+			RefreshAir();
+			Enter( MoveState.Hang, pose );
+		}
+		heading = Unit( facing, heading );
+		up = groundNormal = Unit( Flat( upwards, heading ), WorldUp );
+		(Velocity, unheld) = (velocity, 0);
+		centre = position + up * (Radius + Skin);
+	}
+
+	/// <summary>Seconds since what carries him was last heard of, and how many of them he waits.</summary>
+	float unheld;
+	const float HoldsFor = 0.15f;
+
+	void StepHang( float dt )
+	{
+		moved = true;
+		unheld += dt;
+		if ( unheld > HoldsFor ) Enter( MoveState.Fall, "FALL" );
+	}
+
+	/// <summary>The last thing that set him going did so on the ground: the time without control it asked for goes on on a rail.</summary>
+	bool pushed;
 	float keepDistance, keepTime;
 	Vector3 keptFrom;
 
+	/// <summary>Thrown from one line of a side view to another: the one he leaves doesn't hold him.</summary>
+	bool crossing;
+
+	/// <summary>
+	/// The line a spring sends him along, a point every metre: straight on for the distance it keeps, then bent by gravity until
+	/// he is given control again. He follows it at the spring's full speed to its end and only then flies freely, so a
+	/// spring carries higher than a plain throw. The Rings over the springs of the stages hang on these lines.
+	/// </summary>
+	readonly List<Vector3> route = new();
+	int routeAt;
+	float routeSpeed;
+	Vector3 routePlace;
+
+	void LayRoute( Vector3 velocity, float keep, float control )
+	{
+		const float Tick = 1f / 60;
+		(routeAt, routeSpeed, routePlace) = (0, velocity.Length(), centre);
+		var at = centre;
+		route.Add( at );
+		for ( float t = 0; t < MathF.Max( keep, control ); t += Tick )
+		{
+			if ( t >= keep ) velocity = Pulled( velocity, AirGravity * Tick );
+			at += velocity * Tick;
+			if ( Vector3.Distance( at, route[^1] ) >= 1 ) route.Add( at );
+		}
+		float length = 0;
+		for ( int i = 1; i < route.Count; i++ ) length += Vector3.Distance( route[i - 1], route[i] );
+		if ( route.Count < 2 ) route.Clear();
+		// The arc counts from here on, not the time the spring was set to.
+		else (noControl, keepDistance, keepTime) = (length / routeSpeed + Tick, 0, 0);
+	}
+
+	/// <summary>One step along the line of a spring, at its speed.</summary>
+	void FollowRoute( float dt )
+	{
+		float left = routeSpeed * dt;
+		var from = routePlace;
+		var way = Unit( Velocity, up );
+		while ( routeAt < route.Count - 1 )
+		{
+			var to = route[routeAt + 1] - routePlace;
+			float length = to.Length();
+			way = Unit( to, way );
+			if ( length > left ) break;
+			routePlace = route[++routeAt];
+			left -= length;
+		}
+		routePlace += way * left;
+		bool over = routeAt >= route.Count - 1;
+		Velocity = (routePlace - from) / dt;
+		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
+		else if ( touchedWall && Vector3.Dot( Velocity, way ) < routeSpeed * 0.5f ) route.Clear();
+		else if ( !touchedWall ) Velocity = way * routeSpeed;
+		if ( !over || State != MoveState.Launched ) return;
+		route.Clear();
+		noControl = 0;
+	}
+
 	void StepLaunched( float dt )
 	{
+		// Something that throws him is still beside him: he doesn't land on it.
+		aloft = StateTime < ThrownAtLeast;
+		StepThrown( dt );
+		aloft = false;
+	}
+
+	/// <summary>Seconds after a throw in which he comes down on nothing.</summary>
+	const float ThrownAtLeast = 0.2f;
+
+	void StepThrown( float dt )
+	{
+		if ( route.Count > 0 )
+		{
+			FollowRoute( dt );
+			return;
+		}
 		bool kept = StateTime <= keepTime + dt * 0.5f || Vector3.Distance( centre, keptFrom ) < keepDistance;
 		if ( kept )
 		{
@@ -240,13 +427,19 @@ public sealed partial class ShadowMotion
 			else if ( touchedWall && Vector3.Dot( Velocity, way ) < way.LengthSquared() * 0.5f ) keepDistance = keepTime = 0;
 			return;
 		}
-		if ( Control && AirMoves( true ) )
+		if ( rules.Frontiers is not null )
 		{
+			if ( Control && AirMoves( true ) ) return;
+			FrontiersFallRun( dt );
+		}
+		else if ( Control )
+		{
+			// He falls from here on, also while he still goes up. Thrown hardly sideways he is easy to steer.
+			Enter( MoveState.Fall );
+			(gentle, rising) = (Flat( Velocity, WorldUp ).Length() < rules.SpringFall.ThresholdHorzSpeed, true);
+			StepFall( dt );
 			return;
 		}
-		// Slow sideways: the gentle steering of springs. Otherwise that of a fall.
-		if ( Flat( Velocity, WorldUp ).Length() < 10 ) SimpleRun( dt );
-		else FallRun( dt );
 		Pull( AirGravity, dt );
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
 		else if ( !TouchWallOrRail() && Control && Rise( Velocity ) < 0 ) Enter( MoveState.Fall, "FALL" );

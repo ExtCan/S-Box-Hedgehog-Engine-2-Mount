@@ -9,7 +9,9 @@ using System.Linq;
 /// <summary>
 /// The stage table: <c>script/script_resident.pac</c> → <c>stagedata.lua</c> + <c>stagedata_dlcadd.lua</c>, global
 /// <c>stages = { {...}, ... }</c> (Shift-JIS text; only comments are non-ASCII). Rows are sorted by stage_no (stable;
-/// rows without one, the event stage w01m15, last). SxSG has 54 rows: 53 playable (stage_no 0..52) plus w01m15.
+/// rows without one, the event stage w01m15, last). SxSG has 54 rows: 53 playable (stage_no 0..52) plus w01m15. Sonic
+/// Frontiers has 67: only its six islands have a stage_no (its cyberspace has its own numbers), two names occur twice, and
+/// two rows are islands that never made it into the game.
 /// </summary>
 public sealed class StageTable
 {
@@ -18,7 +20,10 @@ public sealed class StageTable
 
 	public IReadOnlyList<StageRow> Rows { get; }
 
-	/// <summary>Rows with a stage_no (the stage select's 53 entries).</summary>
+	/// <summary>
+	/// The stages a player can enter, each name once: in SxSG the rows with a stage_no (the stage select's 53 entries), in
+	/// Sonic Frontiers, which doesn't number most of its stages, every row.
+	/// </summary>
 	public IReadOnlyList<StageRow> Playable { get; }
 
 	readonly Dictionary<string, StageRow> byName = new( StringComparer.OrdinalIgnoreCase );
@@ -26,9 +31,10 @@ public sealed class StageTable
 	StageTable( List<StageRow> rows )
 	{
 		Rows = rows;
-		Playable = rows.Where( r => r.StageNo != null ).ToList();
 		foreach ( var row in rows )
 			if ( row.Name != null ) byName.TryAdd( row.Name, row );
+		bool numbered = !rows.Any( r => r.CyberStageNo != null );
+		Playable = rows.Where( r => numbered ? r.StageNo != null : r.Name != null && byName[r.Name] == r ).ToList();
 	}
 
 	/// <summary>A row by stage code (case-insensitive), or null.</summary>
@@ -121,13 +127,42 @@ public sealed class StageRow
 	/// <summary>Code of the object layout (<c>gedit/&lt;code&gt;_gedit.pac</c>): <c>gedit</c>, default <see cref="Name"/>.</summary>
 	public string GeditCode => NonEmpty( GeditField ) ?? Name;
 
+	/// <summary>
+	/// Code of the stage whose <c>_misc</c> holds the collision. The harder cyberspace stages of Sonic Frontiers (attribute
+	/// changeNewCol) wear the scenery of an older one but have ground of their own.
+	/// </summary>
+	public string CollisionCode => HasAttr( "changeNewCol" ) ? Name : ResourceCode;
+
+	/// <summary>
+	/// Whether a file of the stage counts in this row: some rows of Sonic Frontiers do without the deadly ground, the invisible
+	/// walls or the rails of the stage they are made from.
+	/// </summary>
+	public bool Uses( string file, string extension ) => extension switch
+	{
+		"btmesh" => !(HasAttr( "deleteFalldeadCol" ) && file.EndsWith( "_falldead_col", StringComparison.OrdinalIgnoreCase ))
+			&& !(HasAttr( "deleteAirwallCol" ) && file.EndsWith( "_airwall_col", StringComparison.OrdinalIgnoreCase )),
+		"path" => !(HasAttr( "deleteGrindrail" ) && file.EndsWith( "_gr_path", StringComparison.OrdinalIgnoreCase )),
+		_ => true,
+	};
+
 	/// <summary>Unique sequential number, 0-based; null for the event stage w01m15.</summary>
 	public int? StageNo => Fields["stage_no"].AsInt;
 
-	/// <summary>Attributes: pointcloud, autosave, whitespace (hub), boss, usespeedlinefolloweffect, iblCaptureWithSvCol.</summary>
+	/// <summary>
+	/// Attributes. SxSG: pointcloud, autosave, whitespace (hub), boss, usespeedlinefolloweffect, iblCaptureWithSvCol. Sonic
+	/// Frontiers: cyber (cyberspace), heightfield and navmesh (islands), extra (the last chapter's), battlerush, bossrush,
+	/// mastertrial, minigame (fishing), hacking, lastboss, tutorial, sideview, boarding, lava, deleteFalldeadCol,
+	/// deleteAirwallCol, deleteGrindrail, changeNewCol, and the characters one can play as.
+	/// </summary>
 	public string[] Attrs => Fields.Strings( "attrs" );
 
 	public bool HasAttr( string attr ) => Array.IndexOf( Attrs, attr ) >= 0;
+
+	/// <summary>Number of a cyberspace stage of Sonic Frontiers, 0-based; null for everything else.</summary>
+	public int? CyberStageNo => Fields["cyber_stage_no"].AsInt;
+
+	/// <summary>What the results call a cyberspace stage of Sonic Frontiers: 1-1.</summary>
+	public string CyberName => Fields["cyber_name"].AsString;
 
 	/// <summary>BGM cue name (null = the default rule).</summary>
 	public string Bgm => Fields["bgm"].AsString;

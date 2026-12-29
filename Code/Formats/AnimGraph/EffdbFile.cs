@@ -56,7 +56,7 @@ public sealed class EffdbEmitter
 	public bool UseRotation => (Flags & (uint)EffdbEmitterFlags.UseRotation) != 0;
 	public bool UseScale => (Flags & (uint)EffdbEmitterFlags.UseScale) != 0;
 
-	/// <summary>Flag bits outside the documented ones (0 in SxSG).</summary>
+	/// <summary>Flag bits outside the documented ones: 0 in SxSG, set on 14 emitters of Sonic Frontiers. Neither game reads them.</summary>
 	public uint UnknownFlags => Flags & ~(uint)(EffdbEmitterFlags.AttachToBone | EffdbEmitterFlags.DisableBoneScale |
 		EffdbEmitterFlags.TransTypeMask | EffdbEmitterFlags.UsePosition | EffdbEmitterFlags.UseRotation | EffdbEmitterFlags.UseScale);
 

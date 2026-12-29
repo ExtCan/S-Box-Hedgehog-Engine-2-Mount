@@ -12,6 +12,8 @@ public struct StageLaunch
 	public float NoControl;
 	/// <summary>The velocity stays as it is over this distance or time (whichever lasts longer), without gravity.</summary>
 	public float KeepDistance, KeepTime;
+	/// <summary>Thrown by a spring: he follows the arc of the throw at full speed until he has control again.</summary>
+	public bool Route;
 	/// <summary>Stays on the ground (dash panels).</summary>
 	public bool Grounded;
 	/// <summary>Pull of the arc in units per second squared; none given: that of springs. Characters use their own.</summary>
@@ -33,8 +35,15 @@ public interface IStageActor
 	void Launch( StageLaunch launch );
 	/// <summary>Attaches to a path at a distance from its start and moves along it (negative speed: backwards). A rail is left by jumping, any path at its end.</summary>
 	void Ride( StagePath path, float distance, float speed );
+	/// <summary>
+	/// Hangs by the hands from something that carries them, for as long as this is called every tick. <paramref name="pose"/> is
+	/// the game's name for how. False for those who have no hands for it.
+	/// </summary>
+	bool Hang( IHandhold from, Vector3 velocity, string pose ) => false;
 	/// <summary>True while on a path.</summary>
 	bool Riding { get; }
+	/// <summary>The rail they grind on, or null.</summary>
+	StagePath Rail { get; }
 	void Collect( StageItem item, int amount );
 	/// <summary>Returns false if the hit didn't count.</summary>
 	bool Damage( GameObject source );
@@ -42,6 +51,8 @@ public interface IStageActor
 	void Fall();
 	/// <summary>Remembers where to come back to.</summary>
 	void Checkpoint( Transform place );
+	/// <summary>Where a fall leads instead, as long as they are in a part of the stage with a place of its own; null ends that.</summary>
+	void FallsLead( Transform? place ) { }
 
 	/// <summary>
 	/// Runs by itself along a path from here on, at least at <paramref name="speed"/> units per second and within
@@ -61,6 +72,24 @@ public interface IStageActor
 
 	/// <summary>Whether rings and other pickups go to them: to players and characters of the game, not to loose props.</summary>
 	bool Collects => this is not StageActor || GameObject.GetComponent<PlayerController>().IsValid();
+}
+
+/// <summary>Something one hangs from by the hands while it carries one along.</summary>
+public interface IHandhold
+{
+	/// <summary>Where the hand goes at this moment, and which way whoever hangs there looks.</summary>
+	Transform Grip { get; }
+
+	/// <summary>Whether whoever it carries is gone: removed, or put elsewhere, as at a new start. Nothing it does itself takes them this far from it.</summary>
+	bool HasLost( IStageActor who ) => who?.GameObject.IsValid() != true || who.GameObject.WorldPosition.Distance( Grip.Position ) > 6 * He2Space.Scale + who.Velocity.Length * Time.Delta;
+
+	/// <summary>Takes somebody along for this tick: a character in his pose for it, everybody else right below it.</summary>
+	void Carry( IStageActor who, Vector3 velocity, string pose )
+	{
+		if ( who.Hang( this, velocity, pose ) ) return;
+		float tall = who.GameObject.GetComponent<PlayerController>() is { } player ? player.BodyHeight : 0;
+		who.Launch( new StageLaunch { Velocity = velocity, From = Grip.Position - Vector3.Up * tall, NoControl = 0.1f, KeepTime = 0.1f } );
+	}
 }
 
 /// <summary>Lets stage objects act on an ordinary player, NPC or prop by moving its Rigidbody.</summary>
@@ -96,18 +125,19 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 	public bool Riding => phase == Phase.Ride;
 	/// <summary>On a rail, not on the curve of a jump board.</summary>
 	internal bool Grinding => Riding && path.IsValid() && path.Kind == StagePathKind.Grind;
+	public StagePath Rail => Grinding ? path : null;
 	public Vector3 Velocity => body.IsValid() ? body.Velocity : default;
 
 	/// <summary>
 	/// Whoever a collider belongs to: a character of the game, or a player, NPC or loose prop, which gets a
-	/// <see cref="StageActor"/>. Null for the scenery.
+	/// <see cref="StageActor"/>. Null for the scenery, and for a spring or ring out of the menu.
 	/// </summary>
 	public static IStageActor Of( GameObject from )
 	{
 		if ( !from.IsValid() ) return null;
 		if ( from.GetComponentInParent<IStageActor>() is { } known ) return known;
 		var holder = from.GetComponentInParent<PlayerController>()?.GameObject ?? from.GetComponentInParent<Rigidbody>()?.GameObject;
-		return holder.IsValid() && !holder.IsProxy && holder.GetComponent<StageDebris>() is null ? holder.AddComponent<StageActor>() : null;
+		return holder.IsValid() && !holder.IsProxy && holder.GetComponent<StageDebris>() is null && holder.GetComponent<HeldThing>() is null ? holder.AddComponent<StageActor>() : null;
 	}
 
 	protected override void OnEnabled()
@@ -156,13 +186,18 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 	/// <summary>No control before this time, also after the end of the path that is ridden now.</summary>
 	internal void Hold( float seconds ) => controlAfter = Time.Now + seconds;
 
-	/// <summary>Pushes an ordinary player along; they can still steer to the sides.</summary>
+	/// <summary>
+	/// Pushes an ordinary player along; they can still steer to the sides. Whoever just stands there isn't run off with: some
+	/// stages begin in the middle of it, and one comes in to look around first.
+	/// </summary>
 	public bool Autorun( StagePath path, float speed, float width )
 	{
 		if ( !player.IsValid() ) return false;
 		(run, runSpeed, runWidth) = (path, speed, width);
-		return true;
+		return !path.IsValid() || path.Nearest( WorldPosition, 50 * He2Space.Scale, out float at ) && OnTheWay( path.At( at ).Forward.WithZ( 0 ).Normal );
 	}
+
+	bool OnTheWay( Vector3 ahead ) => Vector3.Dot( player.WishVelocity, ahead ) > 1 || Vector3.Dot( body.Velocity, ahead ) > 2 * He2Space.Scale;
 
 	StagePath run;
 	float runSpeed, runWidth;
@@ -176,23 +211,24 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 			run = null;
 			return;
 		}
+		var ahead = place.Forward.WithZ( 0 ).Normal;
+		if ( !OnTheWay( ahead ) ) return;
 		var side = place.Rotation.Right.WithZ( 0 ).Normal;
 		float off = Vector3.Dot( WorldPosition - place.Position, side ), push = Vector3.Dot( player.WishVelocity, side );
 		if ( runWidth > 0 && MathF.Abs( off + push * 0.1f ) > runWidth ) push = -off;
-		var ahead = place.Forward.WithZ( 0 ).Normal;
 		float pace = MathF.Max( runSpeed, Vector3.Dot( body.Velocity, ahead ) );
 		body.Velocity = ahead * pace + side * push + Vector3.Up * body.Velocity.z;
 	}
 
 	public void Collect( StageItem item, int amount )
 	{
-		if ( item == StageItem.Ring ) Rings = Math.Clamp( Rings + amount, 0, StageRules.Current.MaxRings );
+		if ( item == StageItem.Ring ) Rings = Math.Clamp( Rings + amount, 0, StageRules.Of( GameObject ).MaxRings );
 	}
 
 	public bool Damage( GameObject source )
 	{
 		if ( Time.Now < safeUntil ) return false;
-		var rules = StageRules.Current;
+		var rules = StageRules.Of( source );
 		safeUntil = Time.Now + rules.SafeTime;
 
 		var away = (WorldPosition - source.WorldPosition).WithZ( 0 ).Normal;
@@ -204,8 +240,8 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 			// Up to 20 rings go at once, of more than that at least 20 or four fifths.
 			int lost = Rings <= 20 ? Rings : Math.Max( 20, Rings * 4 / 5 );
 			Rings -= lost;
-			StageRings.Scatter( Scene, WorldPosition + Vector3.Up * 0.8f * He2Space.Scale, Math.Min( lost, 20 ) );
-			StageSounds.Play( GameObject, "obj_ringspread" );
+			StageRings.Scatter( Scene, StageInfo.GameOf( source ), WorldPosition + Vector3.Up * 0.8f * He2Space.Scale, Math.Min( lost, 20 ) );
+			StageSounds.Play( GameObject, "obj_ringspread", source );
 			return true;
 		}
 
@@ -215,6 +251,9 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 	}
 
 	public void Checkpoint( Transform place ) => (home, passed) = (place, true);
+
+	Transform? fallsLead;
+	public void FallsLead( Transform? place ) => fallsLead = place;
 
 	public void Fall()
 	{
@@ -230,7 +269,7 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 		Release();
 		// Without a checkpoint it is the stage's start: where they were first met may be in the very pit they fell into.
 		var start = passed ? null : Scene.GetAllComponents<StageObject>().Where( o => o.Class == "StartPosition" ).OrderBy( o => o.WorldPosition.DistanceSquared( WorldPosition ) ).FirstOrDefault();
-		Move( start.IsValid() ? start.WorldPosition : home?.Position ?? WorldPosition );
+		Move( fallsLead?.Position ?? (start.IsValid() ? start.WorldPosition : home?.Position ?? WorldPosition) );
 		body.Velocity = 0;
 		run = null;
 		Rings = 0;
@@ -329,15 +368,15 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 
 	void FollowPath()
 	{
-		var rules = StageRules.Current;
 		if ( !path.IsValid() )
 		{
 			Release();
 			return;
 		}
+		var rules = StageRules.Of( path.GameObject );
 		if ( path.Kind == StagePathKind.Grind )
 		{
-			float way = MathF.Sign( speed ), pace = MathF.Abs( speed );
+			float way = MathF.Sign( speed ), pace = MathF.Max( MathF.Abs( speed ), rules.GrindLeast );
 			if ( pace < rules.GrindSpeed ) pace = MathF.Min( rules.GrindSpeed, pace + rules.GrindAcceleration * Time.Delta );
 			else if ( pace > rules.GrindMaxSpeed ) pace = MathF.Max( rules.GrindMaxSpeed, pace - rules.GrindBrake * Time.Delta );
 			pace -= path.At( along ).Forward.z * way * rules.GrindGravity * Time.Delta;
@@ -349,6 +388,11 @@ public sealed class StageActor : Component, IStageActor, Component.ICollisionLis
 		bool over = !path.Closed && (along <= 0 || along >= path.Length);
 		bool grinding = path.Kind == StagePathKind.Grind;
 		bool jump = player.IsValid() && grinding && Input.Pressed( "Jump" );
+		if ( over && grinding && !jump && StageRails.Get( Scene )?.After( path, speed > 0, out float next, out float turned ) is { } further )
+		{
+			(path, along, speed) = (further, next, MathF.Abs( speed ) * turned);
+			(at, over) = (path.At( along ), false);
+		}
 		if ( over || jump )
 		{
 			var leave = at.Forward * speed;

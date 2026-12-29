@@ -91,13 +91,29 @@ public static class He2Audio
 		if ( !cue.IsValid || Application.IsHeadless ) return null;
 		var plan = cue.Sheet.GetPlan( cue.Cue );
 		var voices = plan.Evaluate( choices, random, RealTime.NowDouble );
-		if ( voices.Count == 0 ) return null;
+		if ( voices.Count == 0 && plan.Actions.Count == 0 ) return null; // some cues play nothing and only act on others
 		MakeRoom( plan );
 		var play = new CuePlayback( mount, plan, voices, place, random, volume, fadeIn, music );
 		active.Add( play );
 		play.Begin();
 		if ( !looping ) Loop();
 		return play;
+	}
+
+	/// <summary>What a cue does to another one: starts, stops or fades it.</summary>
+	internal static void Act( CuePlayback by, AcbAction action, CuePlace place )
+	{
+		if ( by.Mount.Sounds?.TargetOf( by.Plan.Sheet, action ) is not { IsValid: true } target ) return;
+		if ( action.ActionType == AcbAction.Start )
+		{
+			Start( by.Mount, target, place, by.Volume, 0 );
+			return;
+		}
+		foreach ( var play in active.Where( p => p.Plan.Cue == target.Cue ).ToArray() )
+		{
+			if ( action.ActionType == AcbAction.Stop ) play.Stop();
+			else if ( action.ActionType == AcbAction.Fade ) play.FadeTo( action.Level, action.FadeMs / 1000f );
+		}
 	}
 
 	/// <summary>Keeps to the sheet's limits: one line of a gameplay voice sheet at a time, and a cap on some groups of effects. The oldest play ends.</summary>

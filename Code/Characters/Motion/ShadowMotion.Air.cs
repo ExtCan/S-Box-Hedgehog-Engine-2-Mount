@@ -11,7 +11,7 @@ public sealed partial class ShadowMotion
 	const float HomingReach = 25, HomingAngle = 60;
 	/// <summary>Longest flight at a target, and how long he flies on when it is gone (from the game's program).</summary>
 	const float HomingTime = 1, HomingLostTime = 0.3f, HomingStop = 0.1f;
-	/// <summary>How long he is gone before he comes at somebody he hits.</summary>
+	/// <summary>How long Shadow is gone before he comes at somebody he hits. Nobody in Sonic Frontiers does that.</summary>
 	const float WarpTime = 0.1f;
 	/// <summary>How far from the middle of his body an attack reaches: a little more than the body itself.</summary>
 	public const float AttackReach = 0.75f;
@@ -29,13 +29,13 @@ public sealed partial class ShadowMotion
 	{
 		if ( Pressed( MotionButtons.Attack ) )
 		{
-			if ( FindTarget( out homing ) )
+			if ( Can( MotionAbilities.HomingAttack ) && FindTarget( out homing ) )
 			{
 				Boosting = skims = false;
 				Enter( MoveState.Homing, "JUMP_BALL", "sd_homing" );
 				return true;
 			}
-			if ( !dashUsed )
+			if ( !dashUsed && Can( MotionAbilities.AirDash ) && rules.Frontiers is null )
 			{
 				dashUsed = true;
 				float ahead = Vector3.Dot( Flat( Velocity, WorldUp ), heading );
@@ -44,7 +44,7 @@ public sealed partial class ShadowMotion
 				return true;
 			}
 		}
-		if ( doubleJump && !doubleJumpUsed && Pressed( MotionButtons.Jump ) )
+		if ( doubleJump && !doubleJumpUsed && Can( MotionAbilities.DoubleJump ) && Pressed( MotionButtons.Jump ) )
 		{
 			doubleJumpUsed = true;
 			var level = Flat( Velocity, WorldUp );
@@ -53,7 +53,7 @@ public sealed partial class ShadowMotion
 			Enter( MoveState.DoubleJump, "JUMP_BALL", "sd_2ndjump" );
 			return true;
 		}
-		if ( Pressed( MotionButtons.Stomp ) )
+		if ( Can( MotionAbilities.Stomp ) && Pressed( MotionButtons.Stomp ) )
 		{
 			Boosting = false;
 			stompAccel = rules.Stomp.InitialAccele;
@@ -61,17 +61,17 @@ public sealed partial class ShadowMotion
 			Enter( MoveState.Stomp, "STOMPING", "sd_stomping_start" );
 			return true;
 		}
-		if ( !airBoostUsed && BoostGauge > 0 && Pressed( MotionButtons.Boost ) )
+		if ( !airBoostUsed && Can( MotionAbilities.AirBoost ) && BoostGauge > 0 && !burntOut && Pressed( MotionButtons.Boost ) )
 		{
 			airBoostUsed = true;
 			BoostGauge = MathF.Max( BoostGauge - rules.Boost.InitialConsumptionAir, 0 );
 			var wish = Wish();
 			if ( wish != Vector3.Zero ) heading = Vector3.Normalize( wish );
 			var level = Flat( Velocity, WorldUp );
-			airSpeed = MathF.Max( level.Length(), rules.AirBoost.StartHSpeed );
-			Velocity = heading * airSpeed + WorldUp * MathF.Max( Rise( Velocity ), rules.AirBoost.StartVSpeed );
-			airPhase = 0;
 			Boosting = boostFromAir = true;
+			airSpeed = MathF.Max( level.Length(), AirBoostNumbers.StartHSpeed );
+			Velocity = heading * airSpeed + WorldUp * MathF.Max( Rise( Velocity ), AirBoostNumbers.StartVSpeed );
+			airPhase = 0;
 			boostTime = boostSlow = 0;
 			Enter( MoveState.AirBoost, "BOOST_AIR", "sd_airboost" );
 			return true;
@@ -109,10 +109,13 @@ public sealed partial class ShadowMotion
 		if ( Rise( Velocity ) > rules.AirRun.LimitUpSpeed ) Velocity = Flat( Velocity, WorldUp ) + WorldUp * rules.AirRun.LimitUpSpeed;
 	}
 
-	void Pull( float gravity, float dt )
+	void Pull( float gravity, float dt ) => Velocity = Pulled( Velocity, gravity * dt );
+
+	/// <summary>A velocity after gravity has worked on it, never faster down than the fastest fall.</summary>
+	Vector3 Pulled( Vector3 v, float by )
 	{
-		Velocity -= WorldUp * gravity * dt;
-		if ( Rise( Velocity ) < -rules.Speed.MaxFallSpeed ) Velocity = Flat( Velocity, WorldUp ) + WorldUp * -rules.Speed.MaxFallSpeed;
+		v -= WorldUp * by;
+		return Rise( v ) < -rules.Speed.MaxFallSpeed ? Flat( v, WorldUp ) + WorldUp * -rules.Speed.MaxFallSpeed : v;
 	}
 
 	void StepJump( float dt )
@@ -122,7 +125,7 @@ public sealed partial class ShadowMotion
 		if ( State == MoveState.Jump )
 		{
 			// Holding the button makes it higher, but every jump gets the first tenth of a second.
-			if ( !Held( MotionButtons.Jump ) && StateTime > 0.1f ) holding = false;
+			if ( !Held( MotionButtons.Jump ) && (rules.Frontiers is { } f ? StateTime < f.LongPressTime : StateTime > 0.1f) ) holding = false;
 			if ( holding && StateTime <= jumpAddTime + dt * 0.5f ) Velocity += jumpAxis * jumpAdd * dt;
 		}
 		Pull( rules.Jump.GravitySize, dt );
@@ -140,6 +143,11 @@ public sealed partial class ShadowMotion
 	/// <summary>Steering in a jump.</summary>
 	void AirRun( float dt )
 	{
+		if ( rules.Frontiers is not null )
+		{
+			FrontiersJumpRun( dt );
+			return;
+		}
 		if ( !Control ) return;
 		var air = rules.AirRun;
 		var level = Flat( Velocity, WorldUp );
@@ -178,6 +186,14 @@ public sealed partial class ShadowMotion
 		Velocity = level + WorldUp * Rise( Velocity );
 	}
 
+	/// <summary>How fast the way of a fall turns to the stick, radians per second.</summary>
+	const float FlightTurn = MathF.PI / 2;
+
+	/// <summary>A fall that began in the throw of a spring: steered gently, and looking like that throw as long as he still goes up.</summary>
+	bool gentle, rising;
+	/// <summary>There is nothing to land on for him yet.</summary>
+	bool aloft;
+
 	void StepFall( float dt )
 	{
 		// Ground he can't stand on never becomes ground; when he hangs on it going nowhere, he can at least jump off.
@@ -188,19 +204,27 @@ public sealed partial class ShadowMotion
 			return;
 		}
 		if ( AirMoves( true ) ) return;
-		FallRun( dt );
+		if ( gentle ) SimpleRun( dt, rules.SpringFall );
+		else FallRun( dt );
 		Pull( AirGravity, dt );
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
 		else
 		{
 			propped = Velocity.LengthSquared() < 1 ? propped + dt : 0;
-			TouchWallOrRail();
+			if ( TouchWallOrRail() || !rising || Rise( Velocity ) > 0 ) return;
+			(rising, main) = (false, "FALL");
+			Tell( MotionEventKind.Action, main );
 		}
 	}
 
 	/// <summary>Steering in a fall: slower than in a jump.</summary>
 	void FallRun( float dt )
 	{
+		if ( rules.Frontiers is not null )
+		{
+			FrontiersFallRun( dt );
+			return;
+		}
 		if ( !Control ) return;
 		var fall = rules.Fall;
 		var level = Flat( Velocity, WorldUp );
@@ -212,8 +236,9 @@ public sealed partial class ShadowMotion
 			: MathF.Max( v - (v > top ? fall.OverSpeedDeceleForce : fall.DeceleForce) * dt, target );
 		if ( wish != Vector3.Zero )
 		{
+			// He turns quickly to where the stick points, the flight itself comes round more slowly.
 			var to = Vector3.Normalize( wish );
-			way = SidePath is not null ? to : Turn( way, to, fall.RotationForce * ToRadians * dt, WorldUp );
+			way = SidePath is not null ? to : Turn( way, to, FlightTurn * dt, WorldUp );
 			heading = SidePath is not null ? to : Turn( heading, to, fall.RotationForce * ToRadians * dt, WorldUp );
 		}
 		Velocity = way * MathF.Min( v, rules.Speed.MaxSpeedOver ) + WorldUp * Rise( Velocity );
@@ -229,7 +254,7 @@ public sealed partial class ShadowMotion
 
 	void StepAirBoost( float dt )
 	{
-		var air = rules.AirBoost;
+		var air = AirBoostNumbers;
 		if ( StateTime > air.MinKeepTime && AirMoves( true ) ) return;
 		if ( airPhase == 0 && StateTime > (Held( MotionButtons.Boost ) ? air.MaxKeepTime : air.MinKeepTime) + dt * 0.5f ) airPhase = 1;
 		var wish = Wish();
@@ -248,7 +273,8 @@ public sealed partial class ShadowMotion
 		}
 		if ( touchedWall ) airSpeed = MathF.Max( Vector3.Dot( Flat( Velocity, WorldUp ), heading ), 0 );
 		if ( TouchWallOrRail() ) return;
-		if ( airPhase == 2 && StateTime >= dropped + air.FinishTime || StateTime >= air.MaxTime ) Enter( MoveState.Fall, "FALL" );
+		if ( airPhase == 2 && StateTime >= dropped + air.FinishTime || StateTime >= air.MaxTime
+			|| rules.Frontiers is not null && airPhase > 0 && !Held( MotionButtons.Boost ) ) Enter( MoveState.Fall, "FALL" );
 	}
 
 	void StepJumpDash( float dt )
@@ -257,9 +283,11 @@ public sealed partial class ShadowMotion
 		if ( StateTime > dash.KeepVelocityTime + dt * 0.5f )
 		{
 			if ( AirMoves( true ) ) return;
-			// Estimated: only the time of this brake is in the data. It leads to the speed a fall allows.
-			float v = Flat( Velocity, WorldUp ).Length(), top = rules.Speed.MaxAirSpeed;
-			if ( v > top ) Velocity = heading * MathF.Max( v - (dash.Speed - top) / dash.BrakeTime * dt, top ) + WorldUp * Rise( Velocity );
+			var level = Flat( Velocity, WorldUp );
+			float v = level.Length(), top = rules.Speed.MaxAirSpeed;
+			// Then he is caught in the air: most of the speed goes within a few frames.
+			if ( dash.Damper > 0 ) Velocity -= level * MathF.Min( dash.Damper * dt, 1 );
+			else if ( v > top ) Velocity = heading * MathF.Max( v - (dash.Speed - top) / dash.BrakeTime * dt, top ) + WorldUp * Rise( Velocity );
 			Pull( AirGravity, dt );
 		}
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
@@ -274,20 +302,53 @@ public sealed partial class ShadowMotion
 		best = default;
 		targets.Clear();
 		world.Targets( centre, reach, targets );
-		float least = float.MaxValue;
+		float most = float.MinValue;
 		foreach ( var target in targets )
 		{
 			var way = target.Position - centre;
 			float far = way.Length();
 			if ( far > reach || far < 0.01f || taken is not null && taken.Exists( t => Equals( t.Id, target.Id ) ) ) continue;
-			float angle = Angle( heading, way ) / ToRadians;
-			// Estimated: how the game weighs near against straight ahead isn't readable.
-			float score = far * (1 + angle / width);
-			if ( angle > width || score >= least ) continue;
-			if ( world.Hides( centre, target ) ) continue;
-			(best, least) = (target, score);
+			float appeal;
+			if ( rules.Frontiers is null )
+			{
+				if ( !CanAim( target.Position, way / far, width ) ) continue;
+				appeal = Appeal( way, far );
+			}
+			else
+			{
+				// Estimated for Sonic: a cone round his front, near ones and those straight ahead first.
+				float angle = Angle( heading, way ) / ToRadians;
+				if ( angle > width ) continue;
+				appeal = -far * (1 + angle / width);
+			}
+			if ( appeal <= most || world.Hides( centre, target ) ) continue;
+			(best, most) = (target, appeal);
 		}
-		return least < float.MaxValue;
+		return most > float.MinValue;
+	}
+
+	/// <summary>
+	/// What Shadow can aim for: anything in the picture that isn't too steep above him, wherever he looks.
+	/// In a side view only what lies on the side the stick points to, and at most 1.5 m beside his line.
+	/// </summary>
+	bool CanAim( Vector3 position, Vector3 way, float steep )
+	{
+		if ( Rise( way ) > MathF.Sin( steep * ToRadians ) || !world.InPicture( position ) ) return false;
+		if ( SidePath is null ) return true;
+		var place = SidePath.At( SidePath.Nearest( position ) );
+		var front = Vector3.Dot( Wish(), heading ) < 0 ? -heading : heading;
+		return Vector3.Dot( way, front ) > 0 && MathF.Abs( Vector3.Dot( position - place.Position, Unit( Vector3.Cross( place.Up, place.Forward ), Vector3.Zero ) ) ) <= 1.5f;
+	}
+
+	/// <summary>
+	/// How the game ranks them: a fifth less for every full 6 m, and up to a fifth more the straighter he looks at it.
+	/// The last bit only settles which of two equals is nearer.
+	/// </summary>
+	float Appeal( Vector3 way, float far )
+	{
+		var level = Flat( way, WorldUp );
+		float angle = level.Length() > 0.001f ? Angle( Flat( heading, WorldUp ), level ) / ToRadians : 0;
+		return 1 - 0.2f * MathF.Floor( MathF.Min( far / 30, 1 ) * 5 ) + 0.2f * (1 - Between( angle, 5, 90 )) - far * 0.0001f;
 	}
 
 	/// <summary>The target the attack button would go for right now, for the marker on the screen.</summary>
@@ -314,7 +375,7 @@ public sealed partial class ShadowMotion
 			return;
 		}
 		// Things that catch him, such as springs, he reaches as a ball and at once.
-		if ( homing.Id is not null && !homing.TakesOver && StateTime < WarpTime )
+		if ( rules.Frontiers is null && homing.Id is not null && !homing.TakesOver && StateTime < WarpTime )
 		{
 			Velocity = Vector3.Zero;
 			return;
@@ -322,7 +383,7 @@ public sealed partial class ShadowMotion
 		float speed = rules.Homing.Speed;
 		if ( homing.Id is null )
 		{
-			if ( StateTime > dropped + HomingLostTime )
+			if ( StateTime > dropped + (rules.Frontiers is null ? HomingLostTime : SonicHomingLostTime) )
 			{
 				Enter( MoveState.Fall, "FALL" );
 				return;
@@ -343,11 +404,12 @@ public sealed partial class ShadowMotion
 			}
 		}
 		bool landed = MoveInAir( dt );
+		float most = rules.Frontiers is null ? HomingTime : SonicHomingTime;
 		if ( AtTarget() || homing.Id is not null && (landed || touchedWall) && Vector3.Distance( homing.Position, centre ) < Radius * 2 ) HitTarget();
 		// Somebody low is reached along the ground before them. Estimated: what the game does there isn't readable.
-		else if ( landed && homing.Id is not null && StateTime < HomingTime ) (skims, Grounded) = (true, false);
+		else if ( landed && homing.Id is not null && StateTime < most ) (skims, Grounded) = (true, false);
 		else if ( landed ) BackToGround( "LANDING" );
-		else if ( StateTime >= HomingTime ) Enter( MoveState.Fall, "FALL" );
+		else if ( StateTime >= most ) Enter( MoveState.Fall, "FALL" );
 	}
 
 	/// <summary>
@@ -376,17 +438,21 @@ public sealed partial class ShadowMotion
 		float stompWait = weakBounce ? rules.Homing.WeakAttackDownTimeForStomp : rules.Homing.AttackDownTimeForStomp;
 		// Presses that come too early stay in the queue for a moment and are lost after that.
 		if ( StateTime >= (Held( MotionButtons.Stomp ) ? stompWait : wait) && AirMoves( true ) ) return;
-		SimpleRun( dt );
+		SimpleRun( dt, rules.Rebound );
 		Pull( AirGravity, dt );
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
 		else if ( !TouchWallOrRail() && StateTime >= rules.Homing.BounceTime ) Enter( MoveState.Fall, "FALL" );
 	}
 
 	/// <summary>The plain steering after a bounce or a spring: along the stick up to a low speed, the rest fades.</summary>
-	void SimpleRun( float dt )
+	void SimpleRun( float dt, ShadowRules.ReboundRules rule )
 	{
+		if ( rules.Frontiers is not null )
+		{
+			FrontiersFallRun( dt );
+			return;
+		}
 		if ( !Control ) return;
-		var rule = rules.Rebound;
 		var wish = Wish();
 		if ( wish == Vector3.Zero ) return;
 		var to = Vector3.Normalize( wish );
@@ -415,6 +481,7 @@ public sealed partial class ShadowMotion
 
 	void StepStompLand( float dt )
 	{
+		if ( rules.Frontiers is not null && BounceJump() ) return;
 		if ( StateTime > rules.Stomp.LandingCancelTime )
 		{
 			if ( GroundMoves( 0 ) ) return;
@@ -440,13 +507,31 @@ public sealed partial class ShadowMotion
 			Enter( MoveState.Slip, "RUN_SLIP", "sd_sliding" );
 			return true;
 		}
-		if ( !touchedWall || (wall.Flags & GroundFlags.WallJump) == 0 || MathF.Abs( Rise( wall.Normal ) ) > 0.5f ) return false;
+		if ( !Can( MotionAbilities.WallJump ) || (rules.Frontiers is null ? pressTime < WallPress : !touchedWall || !JumpWall( wall )) ) return false;
+		if ( rules.Frontiers is { Player: not FrontiersPlayer.Sonic } ) return false;
 		wallNormal = Unit( Flat( wall.Normal, WorldUp ), wall.Normal );
 		heading = -wallNormal;
 		Velocity = Vector3.Zero;
 		RefreshAir();
 		Enter( MoveState.WallCling, "WALLJUMP_LOOP" );
 		return true;
+	}
+
+	/// <summary>How long Shadow has to press against a wall until he hangs on it, and how long he has.</summary>
+	const float WallPress = 0.2f;
+	float pressTime;
+
+	/// <summary>A wall marked for jumping off and upright enough, for Shadow within 10 degrees.</summary>
+	bool JumpWall( in SurfaceHit hit ) => (hit.Flags & GroundFlags.WallJump) != 0 && MathF.Abs( Rise( hit.Normal ) ) <= (rules.Frontiers is null ? 0.1736f : 0.5f);
+
+	/// <summary>Whether he presses against such a wall: with the stick nearly straight at it, or let go.</summary>
+	bool PressesWall()
+	{
+		if ( Grounded || State == MoveState.WallCling || !JumpWall( wall ) ) return false;
+		// It has stopped him, so he no longer runs into it: he feels for it.
+		if ( !touchedWall && !(pressTime > 0 && world.Sweep( centre, centre - wall.Normal * 0.1f, Radius, out var there ) && Vector3.Dot( there.Normal, wall.Normal ) > 0.9f) ) return false;
+		var stick = Wish();
+		return stick.Length() <= 0.1f || Vector3.Dot( stick, wall.Normal ) <= -0.866f * stick.Length();
 	}
 
 	/// <summary>Hanging on a wall: still at first, then slipping down.</summary>
@@ -491,7 +576,9 @@ public sealed partial class ShadowMotion
 		Velocity = WorldUp * rules.WallJump.UpForce + wallNormal * rules.WallJump.FrontForce;
 		up = WorldUp;
 		Grounded = false;
-		Enter( MoveState.WallJump, "WALLJUMP" );
+		// Sonic Frontiers has that clip for jumps between two walls. Off one he has run up he goes as a ball.
+		bool ran = rules.Frontiers is not null && State == MoveState.WallRun;
+		Enter( MoveState.WallJump, ran ? "JUMP_BALL" : "WALLJUMP", ran ? "sn_climb_jump" : null );
 	}
 
 	void StepWallJump( float dt )

@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace HedgehogEngine2;
 
@@ -7,8 +8,11 @@ namespace HedgehogEngine2;
 public sealed class PickupGimmick : StageGimmick
 {
 	[Property] public StageItem Item { get; set; }
-	[Property] public int Amount { get; set; } = 1;
+	[Property, ClientEditable, Title( "Worth" ), Range( 1, 100 ), Step( 1 )] public int Amount { get; set; } = 1;
 	[Property] public string Cue { get; set; }
+
+	/// <summary>The effect when it is taken, for things that have one of their own.</summary>
+	[Property] public string Effects { get; set; }
 
 	/// <summary>Degrees per second the thing turns.</summary>
 	[Property] public float Spin { get; set; }
@@ -16,14 +20,16 @@ public sealed class PickupGimmick : StageGimmick
 	bool taken;
 	GameObject picture;
 	Rotation home;
+	Rigidbody body;
 
 	protected override void Begin()
 	{
 		// Only the picture turns. An object that is just a picture turns itself.
 		picture = GameObject.Children.FirstOrDefault( c => c.GetComponent<ModelRenderer>( true ).IsValid() ) ?? GameObject;
 		home = picture.LocalRotation;
+		body = GetComponent<Rigidbody>();
 		// Some wait for a signal before they show.
-		if ( P.Is( "visibility", "Invisible" ) || P.Flag( "isHideUntilEvent" ) || P.Flag( "eventDriven" ) ) Hide();
+		if ( P.Is( "visibility", "Invisible" ) || P.Flag( "isHideUntilEvent" ) || P.Flag( "eventDriven" ) || P.Flag( "cyloopDriven" ) || P.Is( "EventType", "EVENT_VISIBLE" ) ) Hide();
 	}
 
 	void Hide()
@@ -38,6 +44,7 @@ public sealed class PickupGimmick : StageGimmick
 		Hide();
 		who.Collect( Item, Amount );
 		StageSounds.Play( GameObject, Cue );
+		if ( Effects is not null ) Effect( Effects );
 		// A character of the game sparkles himself.
 		if ( Item == StageItem.Ring && who is not PlayableCharacter ) Effect( "ef_ob_ring_get01", y: ObjectLooks.RingHeight );
 		Fire();
@@ -55,14 +62,65 @@ public sealed class PickupGimmick : StageGimmick
 
 	protected override void OnUpdate()
 	{
-		if ( Spin != 0 && !taken && picture.IsValid() ) picture.LocalRotation = home * Rotation.FromYaw( Time.Now * Spin % 360 );
+		// Not while somebody carries it.
+		if ( Spin != 0 && !taken && picture.IsValid() && body is not { MotionEnabled: true } ) picture.LocalRotation = home * Rotation.FromYaw( Time.Now * Spin % 360 );
 	}
 }
+
+/// <summary>What an item box gives.</summary>
+public enum BoxContents { [Title( "10 Rings" )] Rings10, [Title( "20 Rings" )] Rings20, [Title( "Chaos Control Gauge" )] Gauge }
 
 /// <summary>Item boxes and balloons: burst when touched, give what is inside and lift whoever did it.</summary>
 [Title( "Item Box" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "redeem" )]
 public sealed class BurstGimmick : StageGimmick, IHomingTarget
 {
+	[Property, Hide, JsonIgnore] public bool IsBox => P.Has( "item" );
+
+	[Property, JsonIgnore, ClientEditable, Title( "Contents" ), ShowIf( nameof( IsBox ), true )]
+	public BoxContents Contents
+	{
+		get => P.Text( "item" ) switch { "Ring_10" => BoxContents.Rings10, "Ring_20" => BoxContents.Rings20, _ => BoxContents.Gauge };
+		set
+		{
+			if ( !IsBox || value == Contents ) return;
+			Change( "item", value switch { BoxContents.Rings10 => "Ring_10", BoxContents.Rings20 => "Ring_20", _ => "LightGaugeMax" } );
+			ShowContents();
+		}
+	}
+	/// <summary>How fast whoever bursts it is thrown up.</summary>
+	[Property, JsonIgnore, ClientEditable, Title( "Bounce Up (m/s)" ), Range( 0, 60 ), Step( 1 )]
+	public float Up { get => P.Number( "upSpeed" ); set => Change( "upSpeed", value ); }
+	/// <summary>How fast they go on at the most.</summary>
+	[Property, JsonIgnore, ClientEditable, Title( "Bounce Ahead (m/s)" ), Range( 0, 60 ), Step( 1 )]
+	public float Ahead { get => P.Number( "speedMax" ); set => Change( "speedMax", value ); }
+	/// <summary>How long the player can't steer after it.</summary>
+	[Property, JsonIgnore, ClientEditable, Title( "Control Lock (s)" ), Range( 0, 5 ), Step( 0.05f )]
+	public float ControlLock { get => P.Number( "outOfControlTime" ); set => Change( "outOfControlTime", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Comes Back" )]
+	public bool ComesBack
+	{
+		get => P.Number( "respawnTime", -1 ) >= 0 && (!IsBox || P.Flag( "isRespawn" ));
+		set
+		{
+			if ( IsBox ) Change( "isRespawn", value );
+			if ( value != P.Number( "respawnTime", -1 ) >= 0 && (value || !IsBox) ) Change( "respawnTime", value ? 5 : -1 );
+		}
+	}
+	[Property, JsonIgnore, ClientEditable, Title( "Comes Back After (s)" ), Range( 0, 60 ), Step( 0.5f ), ShowIf( nameof( ComesBack ), true )]
+	public float BackAfter { get => P.Number( "respawnTime" ); set => Change( "respawnTime", value ); }
+
+	/// <summary>Puts the picture of what is in it into the box.</summary>
+	async void ShowContents()
+	{
+		var picture = GameObject.Children.FirstOrDefault( c => c.Name == "Item" )?.GetComponent<ModelRenderer>( true );
+		if ( !picture.IsValid() || picture.Model is not { } now || Mount is not { } mount ) return;
+		var name = Contents switch { BoxContents.Rings10 => "panelring10", BoxContents.Rings20 => "panelring20", _ => "panellightg" };
+		var path = System.Text.RegularExpressions.Regex.Replace( now.ResourcePath, "panel(ring10|ring20|lightg)", name );
+		if ( mount.GetByPath( path ) is not { } loader || await loader.GetOrCreate() is not Model model ) return;
+		await GameTask.MainThread();
+		if ( picture.IsValid() ) picture.Model = model;
+	}
+
 	bool gone;
 	float backAt;
 
@@ -121,7 +179,8 @@ public sealed class BurstGimmick : StageGimmick, IHomingTarget
 /// <summary>Rings that fly out of someone who was hit.</summary>
 static class StageRings
 {
-	public static void Scatter( Scene scene, Vector3 from, int count )
+	/// <param name="game">Whose rings they are.</param>
+	public static void Scatter( Scene scene, He2Mount game, Vector3 from, int count )
 	{
 		var renderers = new List<ModelRenderer>();
 		for ( int i = 0; i < count; i++ )
@@ -135,26 +194,30 @@ static class StageRings
 			ball.Radius = 0.3f * He2Space.Scale;
 			go.Tags.Add( "debris" );
 			go.AddComponent<StageDebris>().Life = 4;
-			go.AddComponent<DroppedRing>();
+			go.AddComponent<DroppedRing>().Game = game?.Ident;
 			var body = go.AddComponent<Rigidbody>();
 			body.Velocity = (Rotation.FromYaw( 360f * i / count ).Forward * 5 + Vector3.Up * 8) * He2Space.Scale;
 		}
-		_ = Show( renderers );
+		_ = Show( game, renderers );
 	}
 
 	/// <summary>Without waiting in place: this may run while something else loads.</summary>
-	static async Task Show( List<ModelRenderer> renderers )
+	static async Task Show( He2Mount game, List<ModelRenderer> renderers )
 	{
-		if ( Sandbox.Mounting.Directory.Get( "shadowgenerations" )?.GetByPath( "mount://shadowgenerations/stage/ObjectStage/cmn_obj_ring.vmdl" ) is not { } loader ) return;
-		if ( await loader.GetOrCreate() is not Model model ) return;
+		// The archive with what every stage uses has another name in Sonic Frontiers.
+		if ( (game?.Library.Get( "ObjectCommon" ) ?? game?.Library.Get( "CommonObject" ))?.Find( "cmn_obj_ring", "model" ) is not { } ring ) return;
+		if ( await He2Mount.Load( game.GetByPath( game.Asset( MountPaths.Of( ring, ".vmdl" ) ) ) ) is not Model model ) return;
 		foreach ( var renderer in renderers.Where( r => r.IsValid() ) ) (renderer.Model, renderer.Enabled) = (model, true);
 	}
 }
 
 /// <summary>A ring that flew out of someone who was hit. For as long as it lasts, a player can have it back.</summary>
 [Title( "Dropped Ring" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "paid" )]
-public sealed class DroppedRing : Component
+public sealed class DroppedRing : Component, IFromGame
 {
+	/// <summary>Whose ring it is.</summary>
+	[Property] public string Game { get; set; }
+
 	// Seconds before it can be taken, so whoever just lost it doesn't have it back at once. An estimate: the game's own delay
 	// is in no file.
 	const float Wait = 0.8f;
@@ -166,7 +229,7 @@ public sealed class DroppedRing : Component
 	{
 		if ( age < Wait ) return;
 		// Looked for by distance: the ring's own collider is debris, which players pass through.
-		float reach = StageRules.Current.RingReach;
+		float reach = StageRules.Of( GameObject ).RingReach;
 		foreach ( var player in Scene.GetAllComponents<PlayerController>().ToArray() )
 		{
 			if ( player.IsProxy ) continue;

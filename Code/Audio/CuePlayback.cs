@@ -20,6 +20,7 @@ public sealed class CuePlayback : IValid
 		public double Next;      // seconds after the start
 		public int Left;         // plays still to come, -1 = endless
 		public bool Stopped;
+		public int Distance;     // the control its own curve for the distance listens to, -1 = none
 		public readonly List<(SoundHandle Handle, double Start)> Handles = new();
 	}
 
@@ -32,6 +33,8 @@ public sealed class CuePlayback : IValid
 	readonly float fadeIn;
 	readonly bool music;
 	double began = -1;
+	double acted = -1;           // milliseconds after the start up to which its actions have run
+	float level = 1, levelGoal = 1, levelStep; // a fade that another cue asked for; the step is per second
 	bool over;
 
 	internal He2Mount Mount { get; }
@@ -87,6 +90,7 @@ public sealed class CuePlayback : IValid
 				Gain = gain,
 				Ratio = MathF.Pow( 2, cents / 1200 ),
 				Next = voice.StartMs / 1000.0,
+				Distance = place.Placed && voice.Is3D ? voice.DistanceControl( mount.Sounds?.Config ) : -1,
 				Left = voice.RepeatPeriodMs <= 0 ? 1 : voice.RepeatCount < 0 ? -1 : voice.RepeatCount + 1,
 			} );
 		}
@@ -139,7 +143,11 @@ public sealed class CuePlayback : IValid
 		if ( !scene.IsValid() ) { Drop(); return; }
 		if ( place.Target is not null && !place.Target.IsValid() && !Stopping ) Stop();
 		double time = now - began;
-		bool alive = false;
+		level = level.Approach( levelGoal, levelStep * RealTime.Delta );
+		foreach ( var action in Plan.Actions )
+			if ( !Stopping && action.AtMs > acted && action.AtMs <= time * 1000 ) He2Audio.Act( this, action, asked );
+		acted = time * 1000;
+		bool alive = !Stopping && Plan.Actions.Any( a => a.AtMs > acted );
 		foreach ( var part in parts )
 		{
 			while ( part.Left != 0 && !Stopping && !part.Stopped && part.Next <= time + (NeedsFrameStart( part ) ? 0 : Ahead) )
@@ -153,12 +161,12 @@ public sealed class CuePlayback : IValid
 			part.Handles.RemoveAll( h => !h.Handle.IsValid() );
 			if ( part.Handles.Count > 0 )
 			{
-				var (level, pitch) = Now( part );
+				var (volume, pitch) = Now( part, time );
 				foreach ( var (handle, start) in part.Handles )
 				{
 					float shape = part.Voice.Envelope is { SustainLevel: not null } e ? e.GainAt( Math.Max( 0, time - start ) * 1000 + (e.AttackMs ?? 0) ) : 1;
 					if ( part.Stream is not null ) shape *= FadedIn( part, time - start );
-					handle.Volume = level * shape;
+					handle.Volume = volume * shape;
 					handle.Pitch = pitch;
 				}
 			}
@@ -175,11 +183,11 @@ public sealed class CuePlayback : IValid
 	/// <summary>The engine fades files in by itself but not streams, so their volume is raised here.</summary>
 	float FadedIn( Part part, double seconds ) => FadeIn( part ) is > 0 and var fade ? (float)Math.Clamp( seconds / fade, 0, 1 ) : 1;
 
-	/// <summary>Volume and speed right now: the voice's own, the live curves', and the caller's.</summary>
-	(float Volume, float Pitch) Now( Part part )
+	/// <summary>Volume and speed this long after the start: the voice's own, the live curves', and the caller's.</summary>
+	(float Volume, float Pitch) Now( Part part, double seconds )
 	{
-		float? Control( int id ) => controls.TryGetValue( id, out float own ) ? own : He2Audio.Control( id );
-		var (volume, cents) = part.Voice.EvaluateAisacs( Control );
+		float? Control( int id ) => id == part.Distance ? part.Voice.DistanceControlAt( FromListener( part ) ) : controls.TryGetValue( id, out float own ) ? own : He2Audio.Control( id );
+		var (volume, cents) = part.Voice.EvaluateAisacs( Control, seconds * 1000 );
 		foreach ( var name in part.Voice.GlobalAisacs )
 		{
 			if ( Mount.Sounds?.Config?.GlobalAisac( name ) is not { } curve ) continue;
@@ -187,14 +195,24 @@ public sealed class CuePlayback : IValid
 			volume *= curve.VolumeAt( x );
 			cents += curve.PitchAt( x );
 		}
-		return (part.Gain * volume * Volume * (Placed( part ) ? He2Sound.PlacedLevel : He2Sound.FlatLevel( part.Voice )), part.Ratio * MathF.Pow( 2, cents / 1200 ) * Pitch);
+		return (part.Gain * volume * Volume * level * (Placed( part ) ? He2Sound.PlacedLevel : He2Sound.FlatLevel( part.Voice )), part.Ratio * MathF.Pow( 2, cents / 1200 ) * Pitch);
 	}
 
 	bool Placed( Part part ) => place.Placed && part.Voice.Is3D;
 
+	/// <summary>Metres between a voice and the listener.</summary>
+	float FromListener( Part part )
+	{
+		var at = part.Handles.Count > 0 ? part.Handles[^1].Handle.Position : place.Target.IsValid() ? place.Target.WorldTransform.PointToWorld( place.Offset ) : place.Offset;
+		return Vector3.DistanceBetween( at, Sound.Listener.Position ) / He2Space.Scale;
+	}
+
+	/// <summary>Lets another cue's action bring it to a volume over some seconds.</summary>
+	internal void FadeTo( float goal, float seconds ) => (levelGoal, levelStep) = (goal, seconds > 0 ? Math.Abs( goal - level ) / seconds : float.MaxValue);
+
 	void Play( Part part, double time )
 	{
-		var (volume, pitch) = Now( part );
+		var (volume, pitch) = Now( part, Math.Max( part.Next, time ) );
 		float delay = (float)Math.Max( 0, part.Next - time );
 		// A new handle belongs to whatever scene is active, and this runs from a loop of no scene in particular
 		using var pushed = scene.Push();
@@ -202,6 +220,7 @@ public sealed class CuePlayback : IValid
 		if ( !handle.IsValid() ) return;
 		if ( part.Stream is null && part.Voice.SeekMs > 0 ) handle.Time = part.Voice.SeekMs / 1000f;
 		He2Sound.Setup( handle, part.Voice, Placed( part ), music );
+		if ( part.Distance >= 0 ) handle.DistanceAttenuation = false; // its own curve says how loud it is from there
 		if ( Placed( part ) )
 		{
 			if ( place.Target is not null )
@@ -236,9 +255,7 @@ public sealed class CuePlayback : IValid
 		if ( began < 0 ) { Drop(); return; }
 		foreach ( var part in parts ) Release( part, fade );
 		if ( !endCues ) return;
-		foreach ( var action in Plan.StopActions )
-			if ( action.IsStartCue && Plan.Sheet.FindCue( action.TargetName ) is { } next )
-				He2Audio.Start( Mount, new AcbCueRef( Plan.Sheet, next ), asked, Volume, 0 );
+		foreach ( var action in Plan.StopActions ) He2Audio.Act( this, action, asked );
 	}
 
 	/// <summary>Ends it at once, without a fade.</summary>
@@ -287,11 +304,12 @@ static class He2Sound
 	{
 		handle.Fadein = up;
 		handle.Fadeout = down;
-		handle.TargetMixer = Mixer.FindMixerByName( music || voice.CategoryName == "bgm" ? "music" : voice.CategoryName is "system_se" or "system_se1" ? "ui" : "game" );
+		handle.TargetMixer = Mixer.FindMixerByName( music || voice.CategoryName == "bgm" ? "music" : voice.IsInCategory( "system_se" ) || voice.IsInCategory( "system_se1" ) ? "ui" : "game" );
 		handle.AirAbsorption = false;
 		handle.OcclusionEnabled = false;
 		handle.DopplerScale = 0;
-		float reverb = placed ? voice.SendLevel( "BUS1", 0 ) : 0;
+		// The first of the game's two rooms; Sonic Frontiers calls it by its content
+		float reverb = placed ? voice.SendLevel( "BUS1", voice.SendLevel( "BUS1_reverb_01", 0 ) ) : 0;
 		handle.ReverbEnabled = reverb > 0;
 		handle.Reverb = reverb;
 		if ( !placed )

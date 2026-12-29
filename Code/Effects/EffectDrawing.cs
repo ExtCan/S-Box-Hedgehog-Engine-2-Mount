@@ -79,7 +79,7 @@ static class EffectTables
 			EffectBlend.Subtract => EffectPass.Subtract,
 			_ => EffectPass.Blend,
 		};
-		if ( e.DepthMode == 1 ) pass |= EffectPass.OnTop;
+		if ( e.DepthMode == 1 && !d.IsMark ) pass |= EffectPass.OnTop;
 		if ( d.First is null && d.Bend is { Role: 4 or 512 } ) pass |= EffectPass.Screen;
 		return pass;
 	}
@@ -99,7 +99,7 @@ static class EffectTables
 			AlphaCombine1 = AlphaCombine( e.AlphaOperation ),
 			AlphaCombine2 = AlphaCombine( e.AlphaOperation2 ),
 			// Measured from where the particle counts as being, which is nearer to the camera than it is drawn
-			Soft = e.SoftMode == 2 && e.SoftDistance > 0
+			Soft = e.SoftMode == 2 && e.SoftDistance > 0 && !d.IsMark
 				? new Vector4( e.SoftDistance * He2Space.Scale, (e.SoftOffset + d.Particle.DepthOffset) * He2Space.Scale, 1, 0 ) : default,
 		};
 		var one = ColorCombine( e.ColorOperation );
@@ -125,7 +125,8 @@ static class EffectTables
 			float start = MathF.Cos( e.AngleFadeStart ), range = MathF.Cos( e.AngleFadeEnd ) - start;
 			row.Angle = new Vector4( start, range > 1e-6f ? 1 / range : 1, 1, 0 );
 		}
-		row.Angle.w = e.CullMode switch { 1 => 2, 2 => 1, _ => 0 };   // the file names the side to leave out
+		// The file names the side to leave out. For a mark that is a side of the box it is thrown from, not of the card drawn here
+		row.Angle.w = d.IsMark ? 0 : e.CullMode switch { 1 => 2, 2 => 1, _ => 0 };
 		if ( d.Bend is not null )
 		{
 			// Within one picture of a sheet when it bends the colour texture, on screen when it bends what is behind

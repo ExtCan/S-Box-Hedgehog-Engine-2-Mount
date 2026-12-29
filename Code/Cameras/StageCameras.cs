@@ -14,6 +14,9 @@ public interface ICameraCharacter
 	/// <summary>The character now, in the game's axes and metres; <see cref="StageCameras.Describe"/> fills in most of it.</summary>
 	CameraPlayer CameraState { get; }
 
+	/// <summary>The mounted game whose camera numbers count for the character.</summary>
+	string CameraGame { get; }
+
 	/// <summary>Seconds since the last frame as the character feels them: more than the scene's while time stands still around them.</summary>
 	float CameraDelta => Time.Delta;
 }
@@ -124,11 +127,14 @@ public sealed class StageCameras : Component
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ICameraCharacter, Eye> eyes = new();
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<He2Mount, CameraSettings> settings = new();
 
-	/// <summary>The camera numbers of the mounted game, or null when it isn't there. Reads them the first time.</summary>
-	public static CameraSettings Settings => He2Mount.Find( "shadowgenerations" ) is { } host ? settings.GetValue( host, h => new CameraSettings( ( archive, name ) =>
+	/// <summary>The camera numbers of a mounted game, or null when it isn't there. Reads them the first time.</summary>
+	static CameraSettings SettingsOf( string game ) => He2Mount.Find( game ) is { } host ? settings.GetValue( host, h => new CameraSettings( ( archive, name ) =>
 	{
-		var entry = h.Library.Get( archive )?.Find( name, "rfl" );
-		return new CameraFields( entry is null ? null : new StageParameters( StageParameters.Write( RflFile.Read( entry, SxsgTemplates.Get() ).Root ) ).Values );
+		if ( h.Library.Get( archive )?.Find( name, "rfl" ) is not { } entry ) return new CameraFields( null );
+		var text = StageParameters.Write( RflFile.Read( entry, h.Templates ).Root );
+		// Sonic Frontiers' file has no angle of view. These are the ones nearly all cameras are placed with, on its islands and in Cyber Space.
+		if ( name == "standard_camera" && !text.Contains( "common.fovy=" ) ) text += $"\ncommon.fovy=60\n{CameraSettings.CyberView}=45";
+		return new CameraFields( new StageParameters( text ).Values );
 	} ) ) : null;
 
 	/// <summary>
@@ -192,7 +198,7 @@ public sealed class StageCameras : Component
 	{
 		var eye = eyes.GetOrCreateValue( character );
 		if ( eye.Director is not null && eye.Scene == scene ) return eye;
-		if ( Settings is not { } numbers ) return null;
+		if ( SettingsOf( character.CameraGame ) is not { } numbers ) return null;
 		var stage = scene.GetAllComponents<StageCameras>().FirstOrDefault();
 		var around = stage?.Surroundings ?? new CameraScene { World = new Obstacles( scene ) };
 		(eye.Scene, eye.Time, eye.Director) = (scene, -1, new CameraDirector( numbers, around, stage?.objects ));

@@ -3,7 +3,7 @@ using System;
 namespace HedgehogEngine2;
 
 /// <summary>Gives a placed object its solid shape, its trigger and the component that makes it work.</summary>
-sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject Holder)> parts, ObjectFiles files, Func<string, Model> load )
+sealed partial class StageBehaviours( StageObject info, List<(LookPart Part, GameObject Holder)> parts, ObjectFiles files, Func<string, Model> load )
 {
 	const float M = He2Space.Scale;
 	readonly GameObject go = info.GameObject;
@@ -36,9 +36,9 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				Mover( "" );
 				break;
 
-			case "Spring" or "SpringEgg" or "WhiteSpaceSpring":
+			case "Spring" or "SpringEgg" or "WhiteSpaceSpring" or "IslandSpring":
 			{
-				var at = p.Vector( "colliPositionOffset" );
+				var at = p.Vector( "colliPositionOffset", new( 0, 0.35f, 0 ) );
 				Ball( p.Number( "colliRadius", 0.7f ), at.X, at.Y, at.Z );
 				go.AddComponent<SpringGimmick>();
 				break;
@@ -71,7 +71,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 			}
 			case "JumpBoard" or "JumpBoardSurf" or "JumpBoardW6":
 				Solid();
-				Around( parts.FirstOrDefault().Part?.Model, 4 );
+				Around( parts.FirstOrDefault().Part, 4 );
 				go.AddComponent<JumpBoardGimmick>();
 				break;
 			case "Fan":
@@ -94,7 +94,9 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				Solid();
 				Moving();
 				break;
-			case "AirWall": Solid(); Moving(); break;
+			case "AirWall" or "AirWallNoID": Solid(); Moving(); break;
+			// Sonic Frontiers' cars can move by themselves.
+			case "Car" when p.Has( "moveType" ): Solid(); Moving(); break;
 			case "MovingPillar": Solid(); go.AddComponent<PillarGimmick>(); break;
 			case "KdvPillar" or "Slope" or "Car" or "Train" or "SignBoard" or "AmoebaPipe" or "BioMetalBox" or "RocketRadi"
 				or "StageGate" or "BossGate" or "ChallengeGate" or "ChallengeGateEclipse" or "DPowerSealedStand" or "DoomZoneSwitch" or "AmoebaPassBox" or "WhiteSpaceGrating" or "MissionRing" or "MissionClock"
@@ -109,11 +111,21 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 			case "OgreTrain":
 				Solid();
 				Loose();
-				Around( parts.FirstOrDefault().Part?.Model, 0.5f );
+				Around( parts.FirstOrDefault().Part, 0.5f );
 				go.AddComponent<TrainGimmick>();
 				break;
 			case "WindRoad": go.AddComponent<WindRoadGimmick>().Ribbon = files.Model( "w03_obj_windroad" ); break;
-			case "WindRoadSwitch": Ball( p.Number( "collisionRadius", 1.5f ) ); go.AddComponent<PinwheelGimmick>(); break;
+			case "WindRoadSwitch":
+			{
+				// Sizes from the game's code; the arm itself is left open.
+				var wheel = go.AddComponent<PinwheelGimmick>();
+				wheel.Ball = parts.FirstOrDefault().Part?.Model is { } model && load( model ) is { } pinwheel ? pinwheel.GetBoneTransform( "ball02" ).Position : Size( 0, 2.75f, 0 );
+				var ball = go.AddComponent<SphereCollider>();
+				(ball.Radius, ball.Center, ball.IsTrigger) = (0.65f * M, wheel.Ball, true);
+				var pillar = go.AddComponent<CapsuleCollider>();
+				(pillar.Start, pillar.End, pillar.Radius, pillar.Static) = (Size( 0, 0.75f, 0 ), Size( 0, 4.05f, 0 ), 0.75f * M, true);
+				break;
+			}
 			case "GFieldBox": go.AddComponent<GravityField>(); break;
 			case "Eagle": Ball( p.Number( "collisionRadius", 1.5f ) ); go.AddComponent<EagleGimmick>(); break;
 			case "Geyser":
@@ -262,25 +274,39 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				Breakable( "obj_z04_destructiblewall_break", p.Number( "maxHp", 1 ) );
 				Block( new( p.Number( "Width", 16 ), p.Number( "Height", 8 ), p.Number( "Depth", 1 ) ), y: p.Number( "Height", 8 ) / 2 );
 				break;
-			case "DestructibleFloorWithPiller" or "DestructibleBridge":
+			// The game makes both of simple boxes; one runs through between the legs of a scaffold. Their rails are their own.
+			case "DestructibleFloorWithPiller":
 			{
-				Solid();
-				var it = Breakable( info.Class == "DestructibleBridge" ? "obj_z02_destructiblebridge_break" : "obj_z02_destructiblefloor2_break", 1 );
-				if ( !p.Is( "destFlag", "TOUCH_ENEMY" ) && info.Class != "DestructibleBridge" ) it.OnStep = MathF.Max( p.Number( "waitTimeRidePlayer" ), 0.01f );
+				float tall = p.Is( "height", "HEIGHT_10M" ) ? 10 : p.Is( "height", "HEIGHT_5M" ) ? 5 : 3;
+				Block( new( 2.4f, 0.5f, 5 ), y: -0.25f );
+				if ( p.Flag( "isEnablePillerCollision" ) )
+					for ( int leg = 0; leg < 4; leg++ ) Block( new( 0.3f, tall * 0.75f, 0.3f ), leg < 2 ? -0.8f : 0.8f, -0.5f - tall / 2, leg % 2 == 0 ? -2.3f : 2.3f );
+				if ( p.Is( "type", "RAIL" ) ) Rail( 0, 0.35f, 5 );
+				var it = Breakable( CanCollapse( p ) ? "obj_z02_destructiblefloor2_break" : "obj_z02_destructiblebridge_break", p.Flag( "isDestroyableStomping" ) ? 1 : Never );
+				if ( RiddenDown( p ) ) it.OnStep = MathF.Max( p.Number( "waitTimeRidePlayer" ), 0.01f );
+				(it.OnSignal, it.PieceGravity, it.PieceLife) = (MathF.Max( p.Number( "waitlTimeEvent" ), 0 ), 20, 5);
+				break;
+			}
+			case "DestructibleBridge":
+				Block( new( 5, 0.3f, 5 ) );
+				for ( int rail = -1; rail <= 1; rail++ ) Rail( rail * 2.25f, 0.5f, 5 );
+			{
+				var it = Breakable( "obj_z02_destructiblebridge_break", Never );
+				(it.OnSignal, it.PieceGravity, it.PieceLife) = (MathF.Max( p.Number( "waitTime" ), 0 ), 20, 5);
 				break;
 			}
 			case "DeathEggRobotFloor":
 			{
 				Solid();
 				var it = Breakable( "obj_z04_deatheggrobot_rubble_break", 100 );
-				if ( p.Is( "breakableType", "ALWAYS" ) ) it.OnStep = 0.01f;
+				if ( p.Is( "breakableType", "ALWAYS" ) ) (it.OnStep, it.OnSignal) = (0.01f, 0);
 				break;
 			}
 			case "CircuitBreaker" or "Meteorite" or "StainedGlass" or "DeathEggRobotRubble" or "DSurfSpinBreak":
 				Solid();
 				Breakable( info.Class switch { "CircuitBreaker" => "obj_z02_circuitbreaker_break", "Meteorite" => "obj_z01_meteorite_break", "StainedGlass" => "obj_z03_stainedglass_break", "DSurfSpinBreak" => "obj_surfspin_object", _ => "obj_z04_deatheggrobot_rubble_break" }, 1 ).OnTouch = info.Class is "StainedGlass" or "DSurfSpinBreak";
 				// Players hover beside walls too, so running into it is noticed by a space around it.
-				if ( info.Class is "StainedGlass" or "DSurfSpinBreak" ) Around( parts.FirstOrDefault().Part?.Model, 1.2f );
+				if ( info.Class is "StainedGlass" or "DSurfSpinBreak" ) Around( parts.FirstOrDefault().Part, 1.2f );
 				break;
 			case "SpearTarget" or "AmoebaTarget" or "AmoebaTargetGenerator":
 				Ball( p.Number( "radius", 1 ), trigger: false );
@@ -318,7 +344,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				go.AddComponent<BallMotionGimmick>();
 				break;
 			case "ThornCylinder" or "GrindThorn":
-				Around( parts.FirstOrDefault().Part?.Model, 0 );
+				Around( parts.FirstOrDefault().Part, 0 );
 				go.AddComponent<HazardGimmick>();
 				break;
 			case "Bomb":
@@ -392,10 +418,13 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 			}
 
 			case "UpReel" or "WhiteSpaceUpReel" or "UpReelRadi":
-				Ball( p.Number( "radius", 0.8f ), y: -p.Number( "length" ) - ObjectLooks.HandleHeight );
+			{
+				bool air = info.Class == "UpReelRadi";
+				Ball( p.Number( "radius", 0.8f ), y: -p.Number( "length" ) - ObjectLooks.HandleHeight - (air ? ObjectLooks.AirWire : 0), z: air ? 0 : -ObjectLooks.WireBehind );
 				go.AddComponent<UpReelGimmick>();
 				break;
-			case "Pulley": Ball( 1 ); go.AddComponent<PulleyGimmick>(); break;
+			}
+			case "Pulley": Ball( 1, y: -PulleyGimmick.Bar ); go.AddComponent<PulleyGimmick>(); break;
 			case "Pole":
 			{
 				var size = p.Vector( "collisionSize", new( 1, 0.6f, 0.4f ) );
@@ -407,16 +436,18 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 			case "LargePole":
 			{
 				// As long as its model, and as thick as the other poles.
-				Around( parts.FirstOrDefault().Part?.Model, 0.8f );
+				Around( parts.FirstOrDefault().Part, 0.8f );
 				go.AddComponent<PoleGimmick>();
 				break;
 			}
 			case "SpringPole": Trigger( 0.6f, 0.6f, 2.6f, z: -1.3f ); go.AddComponent<SpringPoleGimmick>(); break;
+
+			default: if ( He2Mount.Find( info.Game )?.Game == He2Game.Frontiers ) Frontiers(); break;
 		}
-		// Fixed shapes tell nobody what ran into them.
-		if ( go.GetComponent<BreakableGimmick>( true ).IsValid() ) Loose();
+		// Fixed shapes tell nobody what ran into them, and can't go along with what they are fixed to.
+		if ( go.GetComponent<BreakableGimmick>( true ).IsValid() || p.Flag( "isConstrain" ) ) Loose();
 		// The rest only waits to be called.
-		if ( (p.Flag( "isHideUntilEvent" ) || p.Flag( "isWaitAppear" )) && !go.GetComponent<StageGimmick>( true ).IsValid() ) go.AddComponent<AppearGimmick>();
+		if ( (p.Flag( "isHideUntilEvent" ) || p.Flag( "isWaitAppear" ) || p.Is( "eventDriven", "EVENT_HIDE" )) && !go.GetComponent<StageGimmick>( true ).IsValid() ) go.AddComponent<AppearGimmick>();
 	}
 
 	/// <summary>It moves, so its shapes must be able to.</summary>
@@ -438,7 +469,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 
 	void Pickup( StageItem item, int amount, string cue, float spin )
 	{
-		Ball( MathF.Max( StageRules.Current.RingReach / M, p.Number( "collisionRadius" ) ), y: item == StageItem.Ring ? ObjectLooks.RingHeight : 0 );
+		Ball( MathF.Max( StageRules.Of( go ).RingReach / M, p.Number( "collisionRadius" ) ), y: item == StageItem.Ring ? ObjectLooks.RingHeight : 0 );
 		var it = go.AddComponent<PickupGimmick>();
 		(it.Item, it.Amount, it.Cue, it.Spin) = (item, amount, cue, spin);
 	}
@@ -507,13 +538,13 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 	BreakableGimmick Breakable( string cue, float health )
 	{
 		var it = go.AddComponent<BreakableGimmick>();
-		(it.Pieces, it.Cue, it.Health) = (parts.LastOrDefault().Part?.Model, cue, health);
+		(it.Pieces, it.Whole, it.Cue, it.Health) = (parts.LastOrDefault().Part?.Model, parts.LastOrDefault().Holder, cue, health);
 		it.PieceLife = p.Number( "lifeTime", p.Number( "debrisLifeTime", 1 ) );
 		it.PieceGravity = p.Number( "gravity", p.Number( "debrisGravity", 10 ) );
 		// The names are in the game's code, by class.
 		it.Effects = info.Class switch
 		{
-			"DestructibleFloorWithPiller" => p.Is( "type", "RAIL" ) ? "ef_w02_scaffold_break01" : "ef_w02_scaffold_break02",
+			"DestructibleFloorWithPiller" => CanCollapse( p ) ? "ef_w02_scaffold_break01" : "ef_w02_scaffold_break02",
 			"DestructibleBridge" => "ef_w02_scaffold_break01",
 			"DeathEggRobotFloor" => "ef_ob_deatheggrobofc_explosion01",
 			"DeathEggRobotRubble" => "ef_ob_deatheggroborubble_break01",
@@ -561,12 +592,31 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 	}
 
 	/// <summary>A trigger around a model with half of <paramref name="more"/> metres to spare on every side.</summary>
-	void Around( string model, float more )
+	void Around( LookPart part, float more )
 	{
-		if ( model is null || load( model ) is not { } shape ) return;
+		if ( part?.Model is null || load( part.Model ) is not { } shape ) return;
+		var bounds = shape.Bounds.Transform( part.Place );
 		var box = go.AddComponent<BoxCollider>();
-		(box.Scale, box.Center, box.IsTrigger) = (shape.Bounds.Size + more * M, shape.Bounds.Center, true);
+		(box.Scale, box.Center, box.IsTrigger) = (bounds.Size + more * M, bounds.Center, true);
 	}
+
+	/// <summary>A straight rail of the object's own, along the way it faces. Several objects in a row make one long rail.</summary>
+	void Rail( float x, float y, float length )
+	{
+		var rail = new GameObject( go, true, "Rail" );
+		var path = rail.AddComponent<StagePath>( false );
+		path.Kind = StagePathKind.Grind;
+		path.Points = [Size( x, y, -length / 2 ), Size( x, y, length / 2 )];
+		path.Ups = [Vector3.Up, Vector3.Up];
+		path.Enabled = true;
+	}
+
+	/// <summary>Whether a scaffold can be brought down by whoever is on it; others only fall when something of the stage says so.</summary>
+	internal static bool CanCollapse( StageParameters p ) => RiddenDown( p ) || p.Flag( "isDestroyableStomping" );
+	static bool RiddenDown( StageParameters p ) => p.Is( "destFlag", "RIDE_PLAYER" ) || p.Is( "destFlag", "ALL" );
+
+	/// <summary>Health of what no attack breaks.</summary>
+	const float Never = 1e9f;
 
 	/// <summary>Makes the model fill a box around the object; the size in this engine's units.</summary>
 	void Stretch( Vector3 size )

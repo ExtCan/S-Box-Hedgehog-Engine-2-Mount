@@ -24,7 +24,7 @@ public sealed class EggFlyer : HedgehogEnemy
 			Show( "attack_vulcan_loop" );
 			for ( int i = 0; i < P.Whole( "bulletCount" ) && Target.IsValid(); i++ )
 			{
-				var from = Middle + WorldRotation.Forward * Size.x * 1.3f;
+				var from = Motion.Bone( "Eff_Muzzle" ).Position;
 				Fire( "bullet", from, TargetAt - from, Target );
 				Say( "enm_eggflyer_missile_shot" );
 				yield return Stay( P.Number( "bulletInterval" ), turn );
@@ -38,7 +38,7 @@ public sealed class EggFlyer : HedgehogEnemy
 	private protected override ShotKind Shot( string name )
 	{
 		float speed = MathF.Max( P.Number( "bulletSpeed" ), 0.1f );
-		return new() { Speed = speed, Life = P.Number( "bulletLimitDistance" ) / speed, Trail = "ef_en_eggflyer_bullet01", HitEffect = "ef_en_eggflyer_bullet_hit01", HitSound = "enm_eggflyer_missile_hit" };
+		return new() { Speed = speed, Life = P.Number( "bulletLimitDistance" ) / speed, Trail = "ef_en_eggflyer_bullet01", TrailNose = Nose.X, HitEffect = "ef_en_eggflyer_bullet_hit01", HitSound = "enm_eggflyer_missile_hit" };
 	}
 }
 
@@ -48,6 +48,11 @@ public sealed class Twister : HedgehogEnemy
 {
 	[Sync] bool Fast { get; set; }
 
+	/// <summary>In Sonic Frontiers it is the Cyclone: its states are in capitals, and its clips make its sounds.</summary>
+	bool Cyclone => Info?.Game == FrontiersCatalogue.Game;
+	string Named( string state ) => Cyclone ? state.ToUpperInvariant() : state;
+	protected override string DeadSound => Cyclone ? "enm_twister_explosion" : base.DeadSound;
+
 	protected override IEnumerator Live()
 	{
 		Mover.Flies = true;
@@ -55,19 +60,19 @@ public sealed class Twister : HedgehogEnemy
 		while ( true )
 		{
 			if ( type != "OnlyNormal" ) yield return Spin( type == "OnlyHighSpeed" ? float.MaxValue : P.Number( "highSpeedTime" ) );
-			Hum = "enm_twister_rotate";
-			yield return Drift( P.Number( "waitTime", 5 ), "idle_loop" );
+			if ( !Cyclone ) Hum = "enm_twister_rotate";
+			yield return Drift( P.Number( "waitTime", 5 ), Info.Idle );
 		}
 	}
 
 	IEnumerator Spin( float seconds )
 	{
-		yield return Stand( "twist_start", 0, 2 );
-		Hum = "enm_twister_rotate_fast";
+		yield return Stand( Named( "twist_start" ), 0, 2 );
+		if ( !Cyclone ) Hum = "enm_twister_rotate_fast";
 		Fast = true;
-		yield return Drift( seconds, "twist_loop" );
+		yield return Drift( seconds, Named( "twist_loop" ) );
 		Fast = false;
-		yield return Stand( "twist_end", 0, 2 );
+		yield return Stand( Named( "twist_end" ), 0, 2 );
 	}
 
 	int leg;
@@ -86,7 +91,7 @@ public sealed class Twister : HedgehogEnemy
 			var left = goal - WorldPosition;
 			if ( moves && left.Length < 0.3f * M ) leg++;
 			Mover.Move( moves ? left.Normal * MathF.Min( speed, left.Length / MathF.Max( Time.Delta, 0.001f ) ) : 0 );
-			if ( Fast ) HitAround( Middle, C( "attackColliderRadius" ) * M, "zako_enemy_attack" );
+			if ( Fast ) HitAround( Middle, C( Cyclone ? "damageColliderRadius" : "attackColliderRadius" ) * M, Cyclone ? "twister_rotate_attack" : "zako_enemy_attack" );
 			yield return null;
 		}
 	}
@@ -222,7 +227,7 @@ public sealed class EggTank : HedgehogEnemy
 	private protected override ShotKind Shot( string name )
 	{
 		float speed = MathF.Max( P.Number( "bulletSpeed" ), 1 );
-		return new() { Attack = "eggtank_bullet", Speed = speed, Life = P.Number( "bulletMaxFlyingDistance" ) / speed, Model = Info.Extra.FirstOrDefault(), Trail = "ef_en_eggtankfc_bullet01", HitEffect = "ef_en_eggtankfc_bullet01_hit01", HitSound = "enm_eggtank_cannon_exp" };
+		return new() { Attack = "eggtank_bullet", Speed = speed, Life = P.Number( "bulletMaxFlyingDistance" ) / speed, Model = Info.Extra.FirstOrDefault(), ModelNose = Nose.X, Trail = "ef_en_eggtankfc_bullet01", TrailNose = Nose.X, HitEffect = "ef_en_eggtankfc_bullet01_hit01", HitSound = "enm_eggtank_cannon_exp" };
 	}
 
 	protected override string DeadSound => "enm_eggtank_dead";

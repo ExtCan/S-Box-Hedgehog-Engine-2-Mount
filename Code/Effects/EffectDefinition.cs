@@ -51,6 +51,16 @@ public sealed class EffectDefinition
 	/// <summary>Smoke, dust and debris: what lights the scene lights them. The rest has its colours in a stage's units of light.</summary>
 	internal bool IsLit => (Emitter.Flags & 10) == 2;
 
+	/// <summary>
+	/// A mark like soot or a ripple. The game draws a box and throws the picture down onto whatever lies in it; here it is a card
+	/// that lies flat. Drawn as it is, the box would stand in the air.
+	/// </summary>
+	internal bool IsMark => (Emitter.Flags & 0x400) != 0 && Particle.HasModel;
+	/// <summary>Those of solid ground, which has to be found (see <see cref="PlayingEffect.Ground"/>). Ripples are where the effect is.</summary>
+	internal bool IsOnGround => IsMark && Emitter.DepthMode == 1;
+	/// <summary>Of a whole effect: metres up and down in which its marks look for the ground, 0 when it has none.</summary>
+	internal float MarkReach;
+
 	/// <summary>What was loaded of each game, by its ident.</summary>
 	static readonly Dictionary<string, (PacLibrary Library, Dictionary<string, Task<EffectDefinition>> Effects)> cache = new();
 
@@ -116,7 +126,10 @@ public sealed class EffectDefinition
 		}
 		await GameTask.MainThread();
 		foreach ( var definition in all )
+		{
 			if ( definition.IsDrawn ) definition.Row = EffectTables.Add( definition );
+			if ( definition.IsDrawn && definition.IsOnGround ) root.MarkReach = MathF.Max( root.MarkReach, definition.Particle.Size.Y.Value / 2 + 1 );
+		}
 		return root;
 	}
 
@@ -161,12 +174,17 @@ public sealed class EffectDefinition
 			{
 				if ( host.Library.Resolve( entry.Archive, particle.ModelName, "model" ) is not { } model ) result.incomplete = true;
 				else if ( particle.ModelSetting == 2 && result.First is null ) result.modelPath = host.Asset( MountPaths.Of( model, ".vmdl" ) );
+				else if ( result.IsMark ) result.Mesh = [Corner( 0, 0 ), Corner( 0, 1 ), Corner( 1, 1 ), Corner( 0, 0 ), Corner( 1, 1 ), Corner( 1, 0 )];
 				else result.ReadMesh( model );
 			}
 		}
 		all.Add( result );
 		return known[entry] = result;
 	}
+
+	/// <summary>A corner of a square metre that lies on the ground.</summary>
+	static Vertex Corner( float u, float v ) =>
+		new() { Position = new Vector3( u - 0.5f, 0, v - 0.5f ), Normal = new Vector3( 0, 1, 0 ), TexCoord0 = new Vector4( u, v, 1, 0 ), TexCoord1 = new Vector4( 0, 1, 1, 1 ) };
 
 	void ReadMesh( PacEntry model )
 	{

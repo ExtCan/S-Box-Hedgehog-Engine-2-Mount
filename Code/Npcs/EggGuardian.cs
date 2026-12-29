@@ -48,7 +48,7 @@ public sealed class EggGuardian : HedgehogEnemy
 		{
 			Motion.SetState( $"BS_ROCKETHAND_{side}", true );
 			yield return Until( $"{side}_HAND_SHOT", 0.5f );
-			var from = Motion.Bone( $"Hand_{side}" ).Position;
+			var from = Motion.Bone( $"ForeArm_{side}" ).Position;
 			Fire( side, from, TargetAt - from, Target );
 			Say( "enm_eggguardian_rocket_shot" );
 			yield return Stay( 1.2f, Turning );
@@ -72,9 +72,12 @@ public sealed class EggGuardian : HedgehogEnemy
 			if ( next )
 			{
 				next = C( "vulcanIntervalTime" );
-				var from = Middle + WorldRotation.Forward * Size.x * 1.2f;
-				// Aims with its body: only the height follows its enemy.
-				Fire( "bullet", from, WorldRotation.Forward * (TargetAt - from).WithZ( 0 ).Length + Vector3.Up * (TargetAt.z - from.z), null );
+				// Both arms at once, each the way it points.
+				foreach ( var side in new[] { "R", "L" } )
+				{
+					var muzzle = Motion.Bone( $"ForeArm_{side}" ).Position;
+					Fire( "bullet", muzzle, muzzle - Motion.Bone( $"UpperArm_{side}" ).Position, null );
+				}
 				Say( "enm_eggguardian_vulcan_shot" );
 			}
 			Mover.Move( 0 );
@@ -86,11 +89,13 @@ public sealed class EggGuardian : HedgehogEnemy
 	}
 
 	private protected override ShotKind Shot( string name ) => name == "bullet"
-		? new() { Speed = C( "vulcanSpeed" ), Life = C( "vulcanRange" ) / MathF.Max( C( "vulcanSpeed" ), 1 ), Radius = C( "vulcanRadius" ) / 2, Trail = "ef_en_eggguardian_bullet01", HitEffect = "ef_en_eggguardian_bullet_hit01", HitSound = "enm_eggguardian_vulcan_hit" }
+		? new() { Speed = C( "vulcanSpeed" ), Life = C( "vulcanRange" ) / MathF.Max( C( "vulcanSpeed" ), 1 ), Radius = C( "vulcanRadius" ) / 2, Trail = "ef_en_eggguardian_bullet01", TrailNose = Nose.X, HitEffect = "ef_en_eggguardian_bullet_hit01", HitSound = "enm_eggguardian_vulcan_hit" }
 		: new()
 		{
 			Speed = C( "rocketPunchSpeed" ), Life = C( "rocketPunchLifeTime" ), Turn = C( "rocketPunchHomingAngularSpeed" ), TurnTime = C( "rocketPunchHomingOnTime" ), Radius = 0.6f, Model = Info.Extra.FirstOrDefault( m => m.Contains( name == "L" ? "punch_l" : "punch_r" ) ),
-			Trail = "ef_en_eggguardian_rockethand01", HitEffect = "ef_en_eggguardian_rockethand_hit01", HitSound = "enm_eggguardian_rocket_exp",
+			// As they are on its stretched out arms
+			ModelNose = name == "L" ? Nose.X : Nose.MinusX,
+			Trail = "ef_en_eggguardian_rockethand01", TrailNose = Nose.X, HitEffect = "ef_en_eggguardian_rockethand_hit01", HitSound = "enm_eggguardian_rocket_exp",
 		};
 
 	protected override void Interrupted() => Hum = "";

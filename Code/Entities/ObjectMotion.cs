@@ -40,7 +40,7 @@ public sealed class ObjectMotion : Component
 			int from = path.IndexOf( "://", StringComparison.Ordinal );
 			var names = from < 0 ? [] : path[(from + 3)..].Split( '/' );
 			if ( names.Length < 3 || He2Mount.Find( names[0] ) is not { Library: not null } mount ) continue;
-			string archive = string.Join( '/', names[1..^1] ), name = names[^1].Split( '.' )[0], clip = motion == "" ? name : $"{name}_{motion}";
+			string archive = string.Join( '/', names[1..^1] ), name = names[^1].Split( '.' )[0].Replace( "springC_red", "springC" ).Replace( "springC_yellow", "springC" ), clip = motion == "" ? name : $"{name}_{motion}";
 			if ( mount.Library.Get( archive ) is not { } home || Find() is not { } entry ) continue;
 			Formats.PacEntry Find() => mount.Library.Resolve( home, clip, "anm.pxd" ) ?? (motion == "" ? null : mount.Library.Resolve( home, clip = $"{name}@{motion}", "anm.pxd" ));
 			any = true;
@@ -53,6 +53,18 @@ public sealed class ObjectMotion : Component
 			player.Start( mount, archive, name, clip, entry, loop, back );
 		}
 		return any;
+	}
+
+	/// <summary>Where a bone of an object's model is at this moment, in the world. Null when it has no such bone.</summary>
+	public static Transform? Bone( GameObject at, string name )
+	{
+		foreach ( var part in at.GetComponentsInChildren<ModelRenderer>() )
+		{
+			if ( part.Model?.Bones.GetBone( name ) is not { } bone ) continue;
+			var moved = part.GetComponent<ObjectMotion>()?.pose;
+			return part.WorldTransform.ToWorld( moved is not null && bone.Index < moved.Length ? moved[bone.Index] : part.Model.GetBoneTransform( bone.Index ) );
+		}
+		return null;
 	}
 
 	/// <summary>Bones only move on a skinned renderer; objects start with the plain one, which costs less.</summary>

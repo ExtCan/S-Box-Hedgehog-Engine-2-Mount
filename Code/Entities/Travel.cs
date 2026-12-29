@@ -1,19 +1,39 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace HedgehogEngine2;
 
 /// <summary>
 /// A road of wind in Kingdom Valley: a path one glides along like on a rail. Most only blow once the pinwheel in front of
-/// them was set turning.
+/// them was set turning. A homing attack on its beginning is the way onto it.
 /// </summary>
 [Title( "Wind Rail" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "air" )]
-public sealed class WindRoadGimmick : StageGimmick
+public sealed class WindRoadGimmick : StageGimmick, IHomingTarget
 {
 	/// <summary>Mount path of the piece of ribbon that is repeated along the road.</summary>
 	[Property] public string Ribbon { get; set; }
 
 	StagePath road;
 	bool blows;
+	IStageActor boards;
+
+	/// <summary>Few can be boarded at the far end, to go the other way.</summary>
+	bool FromEnd => P.Is( "haPoint", "End" );
+
+	Vector3 IHomingTarget.HomingPoint => road.IsValid() ? road.At( FromEnd ? road.Length : 0 ).Position : WorldPosition;
+	bool IHomingTarget.CanBeTargeted => Active && blows && road.IsValid();
+	HomingBounce IHomingTarget.Bounce => HomingBounce.None;
+
+	// The attacker is in the middle of a step of theirs; the next one begins on the road.
+	void IHomingTarget.OnHomingHit( GameObject attacker ) => boards = StageActor.Of( attacker );
+
+	protected override void OnFixedUpdate()
+	{
+		if ( boards is not { } who ) return;
+		boards = null;
+		// As fast as one is on any rail to begin with.
+		if ( who.GameObject.IsValid() && road.IsValid() ) who.Ride( road, FromEnd ? road.Length : 0, FromEnd ? -Rules.GrindSpeed : Rules.GrindSpeed );
+	}
 
 	protected override void Begin()
 	{
@@ -22,6 +42,14 @@ public sealed class WindRoadGimmick : StageGimmick
 		if ( road.IsValid() ) road.SetRail( false );
 		if ( Source?.Called == true ) Show( false );
 		else Blow( false );
+	}
+
+	/// <summary>The road lies on another object: it goes with this one, or when the stage starts again.</summary>
+	protected override void OnDestroy()
+	{
+		if ( !blows || !road.IsValid() ) return;
+		road.SetRail( false );
+		road.GetComponent<RailModel>( true )?.Destroy();
 	}
 
 	public override void Signal( StageSignal signal )
@@ -41,39 +69,84 @@ public sealed class WindRoadGimmick : StageGimmick
 			ribbon.Source = Ribbon;
 			ribbon.Enabled = true;
 		}
+		foreach ( var (part, at) in new[] { ("Start", road.At( 0 )), ("End", road.At( road.Length )) } )
+		{
+			if ( GameObject.Children.FirstOrDefault( c => c.Name == part ) is not { } end ) continue;
+			end.WorldTransform = at;
+			StageSounds.Effect( end, "ef_ob_windroad_edge01" );
+		}
 		if ( heard ) Sound( "obj_z03_windroad_appear" );
-		Effect( "ef_ob_windroad_edge01" );
 	}
 }
 
-/// <summary>The pinwheel at the start of a wind rail: whoever touches it sets it turning, which makes the wind blow and tosses them up into it.</summary>
+/// <summary>The pinwheel at the start of a wind rail: whoever hits the ball at the end of its arm sets it turning, which makes the wind blow and tosses them up into it.</summary>
 [Title( "Wind Switch" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "toys" )]
 public sealed class PinwheelGimmick : StageGimmick, IHomingTarget
 {
-	float nextAt;
+	/// <summary>How long it turns, from the game's code.</summary>
+	const float TurnTime = 0.7f;
 
-	Vector3 IHomingTarget.HomingPoint => WorldPosition;
+	/// <summary>The ball at the end of the arm, seen from the object.</summary>
+	[Property] public Vector3 Ball { get; set; }
+
+	float nextAt, stopsAt = float.PositiveInfinity;
+	IStageActor hits;
+
+	internal override bool Busy => !float.IsPositiveInfinity( stopsAt );
+
+	/// <summary>Where the ball is after the arm has turned.</summary>
+	Vector3? turned;
+	Vector3 BallNow => turned ?? Ball;
+
+	Vector3 IHomingTarget.HomingPoint => WorldTransform.PointToWorld( BallNow );
 	bool IHomingTarget.CanBeTargeted => Active && Time.Now >= nextAt;
 	HomingBounce IHomingTarget.Bounce => HomingBounce.None;
+
+	// They are in the middle of a step of theirs, so the toss waits for the next one.
+	void IHomingTarget.OnHomingHit( GameObject attacker ) => hits = StageActor.Of( attacker );
+
+	protected override void OnFixedUpdate()
+	{
+		if ( hits is { } who && who.GameObject.IsValid() ) Touched( who );
+		hits = null;
+		if ( Time.Now < stopsAt ) return;
+		stopsAt = float.PositiveInfinity;
+		Sound( "obj_z03_windroadswitch_stop" );
+		// The arm stays where it stopped, and what one hits is its ball.
+		if ( GetComponentInChildren<SkinnedModelRenderer>() is not { } arm || !arm.TryGetBoneTransform( "ball02", out var ball ) ) return;
+		turned = WorldTransform.PointToLocal( ball.Position );
+		PlaceTrigger();
+	}
+
+	protected override void Begin() => PlaceTrigger();
+
+	void PlaceTrigger()
+	{
+		foreach ( var trigger in GetComponents<SphereCollider>( true ) ) trigger.Center = BallNow;
+	}
 
 	protected override void Touched( IStageActor who )
 	{
 		if ( Time.Now < nextAt || who.Riding ) return;
 		nextAt = Time.Now + MathF.Max( P.Number( "ignoreSwingingTime" ), 0.1f );
+		stopsAt = Time.Now + TurnTime;
 		StageSounds.Animate( GameObject, P.Is( "animRoll", "Left" ) ? "leftroll" : "rightroll" );
 		Sound( "obj_z03_windroadswitch_start" );
+		Sound( "obj_z03_windroadswitch_rotate" );
 		Effect( "ef_ob_windswitch_flash_on01" );
 
 		StageEvents.Get( Scene ).Send( P.Ids( "windRoadList" ), StageSignal.On, 0 );
-		// On along their way, no slower and no faster than its settings say, and up.
+		// On along their way, no slower and no faster than its settings say, and up. Without a least speed it is always the highest.
 		var way = who.Velocity.WithZ( 0 );
-		float speed = way.Length.Clamp( P.Number( "speedMin" ) * M, P.Number( "speedMax" ) * M );
+		if ( way.Length < 1 ) way = (WorldTransform.PointToWorld( BallNow ) - who.GameObject.WorldPosition).WithZ( 0 );
+		float least = P.Number( "speedMin" ) * M, most = P.Number( "speedMax" ) * M, speed = least > 0 ? way.Length.Clamp( least, most ) : most;
 		who.Launch( new StageLaunch
 		{
 			Velocity = way.Normal * speed + Vector3.Up * P.Number( "upSpeed" ) * M,
 			NoControl = P.Number( "outOfControlTime" ),
 			KeepTime = P.Number( "keepVelocityTime" ),
-			Pull = StageRules.Current.Gravity,
+			Pull = Rules.Gravity,
+			Route = true,
 		} );
 		Fire();
 	}
@@ -83,7 +156,7 @@ public sealed class PinwheelGimmick : StageGimmick, IHomingTarget
 /// The great eagle: flies in, waits, and carries whoever takes hold of it along its second path, until it lets go of them.
 /// </summary>
 [Title( "Eagle" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "flutter_dash" )]
-public sealed class EagleGimmick : StageGimmick, IHomingTarget
+public sealed class EagleGimmick : StageGimmick, IHomingTarget, IHandhold
 {
 	enum Phase { Waiting, Coming, Hovering, Carrying, Leaving, Gone }
 
@@ -98,6 +171,9 @@ public sealed class EagleGimmick : StageGimmick, IHomingTarget
 	Vector3 IHomingTarget.HomingPoint => WorldPosition;
 	bool IHomingTarget.CanBeTargeted => Active && phase is Phase.Coming or Phase.Hovering;
 	HomingBounce IHomingTarget.Bounce => HomingBounce.None;
+
+	/// <summary>The talon he holds on to (the game's own node for it), looking the way it flies.</summary>
+	Transform IHandhold.Grip => new( (ObjectMotion.Bone( GameObject, "Free01" ) ?? WorldTransform).Position, WorldRotation );
 
 	protected override void Begin()
 	{
@@ -162,14 +238,15 @@ public sealed class EagleGimmick : StageGimmick, IHomingTarget
 			case Phase.Carrying:
 			{
 				bool over = Fly( leaving, "end." ) || at >= P.Number( "releaseDistance" ) * M;
-				if ( rider?.GameObject.IsValid() != true ) over = true;
+				if ( ((IHandhold)this).HasLost( rider ) ) over = true;
 				else
 				{
 					var velocity = WorldRotation.Forward * P.Number( "end.speed" ) * M;
-					float tall = rider.GameObject.GetComponent<PlayerController>() is { } player ? player.BodyHeight : 0;
-					// Hanging by the hands below its feet.
-					if ( over ) rider.Launch( new StageLaunch { Velocity = velocity, NoControl = 0.1f, Pull = StageRules.Current.Gravity } );
-					else rider.Launch( new StageLaunch { Velocity = velocity, From = WorldPosition - Vector3.Up * tall, NoControl = 0.1f, KeepTime = 0.1f } );
+					// Let go he flies on as fast as he was carried, over whatever lies between, until his time without control is
+					// up. It counts from the moment it took him: it is always a drop's time longer than the ride.
+					float left = P.Number( "outOfControlTime" ) - at / MathF.Max( P.Number( "end.speed" ) * M, 1 );
+					if ( over ) rider.Launch( new StageLaunch { Velocity = velocity, NoControl = MathF.Max( left, 0.1f ), Pull = Rules.Gravity } );
+					else ((IHandhold)this).Carry( rider, velocity, "EAGLE_GRAB_START" );
 				}
 				if ( !over ) break;
 				float from = at;
@@ -252,14 +329,14 @@ public sealed class GeyserGimmick : StageGimmick
 			// Its model is only the hole in the ground, which stays.
 			up = erupts;
 			if ( water.IsValid() ) water.Stop();
-			water = up && !Application.IsHeadless && He2Mount.Find( "shadowgenerations" ) is { } mount ? He2Effects.PlayOn( GameObject, mount, null, Water ) : null;
+			water = up && !Application.IsHeadless && Mount is { } mount ? He2Effects.PlayOn( GameObject, mount, null, Water ) : null;
 		}
 		carried.RemoveWhere( w => !w.GameObject.IsValid() || !up );
 		if ( !up ) return;
 
 		var way = Direction( 0, 1, 0 );
 		// One metre below the top is where one stays.
-		float top = (HeightOf( P ) - 1) * M, gravity = StageRules.Current.Gravity;
+		float top = (HeightOf( P ) - 1) * M, gravity = Rules.Gravity;
 		foreach ( var who in Inside.ToArray() )
 		{
 			if ( who.Riding ) continue;
@@ -292,10 +369,10 @@ public sealed class GeyserGimmick : StageGimmick
 
 /// <summary>
 /// A rope across a gap that gives under whoever lands on it and throws them back up: higher with every landing in a row,
-/// and highest after a stomp.
+/// and highest after a stomp. A homing attack finds its middle.
 /// </summary>
 [Title( "Jump Rope" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "linear_scale" )]
-public sealed class JumpRopeGimmick : StageGimmick
+public sealed class JumpRopeGimmick : StageGimmick, IHomingTarget
 {
 	/// <summary>How far the rope sinks for each of its four throws, metres, from the game's code.</summary>
 	static readonly float[] depths = [1, 2, 3, 5];
@@ -305,12 +382,23 @@ public sealed class JumpRopeGimmick : StageGimmick
 
 	const float Thickness = 0.1f;
 
-	RopeModel rope;
-	IStageActor who;
-	int level;
-	float since, spot, sway, chainUntil;
+	/// <summary>Whoever lands this many metres or more from the middle is taken there first, in this many seconds. From the game's code.</summary>
+	const float GatherFrom = 1, GatherTime = 0.75f;
 
-	internal override bool Busy => who is not null;
+	RopeModel rope;
+	IStageActor who, caught;
+	int level;
+	float since, landed, spot, sway, chainUntil;
+	bool heard;
+
+	internal override bool Busy => who is not null || caught is not null;
+
+	Vector3 IHomingTarget.HomingPoint => WorldPosition;
+	bool IHomingTarget.CanBeTargeted => Active && !Busy;
+	HomingBounce IHomingTarget.Bounce => HomingBounce.None;
+
+	// The attacker is in the middle of a step of theirs; the rope takes them with the next one.
+	void IHomingTarget.OnHomingHit( GameObject attacker ) => caught = StageActor.Of( attacker );
 
 	protected override void Begin() => rope = GetComponent<RopeModel>( true );
 
@@ -319,19 +407,27 @@ public sealed class JumpRopeGimmick : StageGimmick
 
 	protected override void Touched( IStageActor visitor )
 	{
-		if ( who is not null || visitor.Riding || visitor.Velocity.z > 1 ) return;
+		if ( who is null && !visitor.Riding && visitor.Velocity.z <= 1 ) Take( visitor );
+	}
+
+	void Take( IStageActor visitor )
+	{
 		bool stomp = visitor.GameObject.GetComponent<PlayableCharacter>() is { State: Characters.MoveState.Stomp };
 		level = stomp ? 3 : Time.Now < chainUntil ? Math.Min( level + 1, 2 ) : 0;
-		(who, since) = (visitor, Time.Now);
-		// Where along the rope they landed; it bends there.
-		spot = Vector3.Dot( visitor.GameObject.WorldPosition - WorldPosition, Direction( 1, 0, 0 ) );
-		Sound( "obj_z03_jumprope" );
+		(who, heard) = (visitor, false);
+		landed = spot = Vector3.Dot( visitor.GameObject.WorldPosition - WorldPosition, Direction( 1, 0, 0 ) );
+		since = Time.Now + (MathF.Abs( landed ) >= GatherFrom * M ? GatherTime : 0);
 	}
 
 	float Sag => who is null ? 0 : -MathF.Sin( ((Time.Now - since) / Period).Clamp( 0, 1 ) * MathF.PI ) * depths[level] * M;
 
 	protected override void OnFixedUpdate()
 	{
+		if ( caught is { } arrived )
+		{
+			caught = null;
+			if ( who is null && arrived.GameObject.IsValid() && !arrived.Riding ) Take( arrived );
+		}
 		if ( who is null )
 		{
 			// Trembles on for a while after a throw.
@@ -342,6 +438,13 @@ public sealed class JumpRopeGimmick : StageGimmick
 		{
 			who = null;
 			return;
+		}
+		if ( since > Time.Now ) spot = landed * (since - Time.Now) / GatherTime;
+		else if ( !heard )
+		{
+			heard = true;
+			if ( MathF.Abs( landed ) >= GatherFrom * M ) spot = 0;
+			Sound( "obj_z03_jumprope" );
 		}
 		float sag = Sag;
 		Bend( sag );
@@ -449,6 +552,16 @@ public sealed class RailSwitchGimmick : StageGimmick, Component.IDamageable
 [Title( "Four-way Cannon" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "gamepad" )]
 public sealed class JumpSelectorGimmick : StageGimmick, IHomingTarget
 {
+	[Property, JsonIgnore, ClientEditable, Title( "Jump Power (m/s)" ), Range( 1, 100 ), Step( 1 )]
+	public float JumpPower { get => P.Number( "launchJump.firstSpeed" ); set => Change( "launchJump.firstSpeed", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Dash Power (m/s)" ), Range( 1, 100 ), Step( 1 )]
+	public float DashPower { get => P.Number( "launchAttack.firstSpeed" ); set => Change( "launchAttack.firstSpeed", value ); }
+	/// <summary>Seconds to press a button before it lets go.</summary>
+	[Property, JsonIgnore, ClientEditable, Title( "Time to Choose (s)" ), Range( 0.5f, 20 ), Step( 0.5f )]
+	public float ChooseTime { get => P.Number( "inputTime" ); set => Change( "inputTime", value ); }
+	[Property, JsonIgnore, ClientEditable, Title( "Works Again" )]
+	public bool Again { get => P.Flag( "reusable" ); set => Change( "reusable", value ); }
+
 	IStageActor who;
 	float since, freeAt;
 	bool spent;
@@ -483,7 +596,7 @@ public sealed class JumpSelectorGimmick : StageGimmick, IHomingTarget
 		else if ( attack && !P.Is( "type", "JUMP" ) ) Throw( "launchAttack.", Direction( 0, 0, 1 ) );
 		else if ( jump || attack || Time.Now > since + P.Number( "inputTime" ) )
 		{
-			who.Launch( new StageLaunch { NoControl = P.Number( "outOfControlMiss" ), Pull = StageRules.Current.Gravity } );
+			who.Launch( new StageLaunch { NoControl = P.Number( "outOfControlMiss" ), Pull = Rules.Gravity } );
 			StageSounds.Animate( GameObject, "miss" );
 			Sound( "obj_jumpselector_ng" );
 			End();

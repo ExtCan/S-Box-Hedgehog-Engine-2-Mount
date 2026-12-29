@@ -1,5 +1,6 @@
 using System;
 using HedgehogEngine2.Formats;
+using HedgehogEngine2.Formats.Level;
 
 namespace HedgehogEngine2;
 
@@ -43,24 +44,44 @@ public sealed class StageLook
 	public Vector4 HeightFog { get; set; }
 	public float HeightFogAmount { get; set; }
 
+	/// <summary>
+	/// Haze that lies on the ground and thins out upwards, per metre at sea level: the light it takes away, and the light it
+	/// throws towards the eye the way the sky does, the way haze around the sun does, and of its own.
+	/// </summary>
+	public Vector3 HazeLoss { get; set; }
+	public Vector3 HazeFromGas { get; set; }
+	public Vector3 HazeFromDrops { get; set; }
+	public Vector3 HazeGlow { get; set; }
+	/// <summary>How much of it goes on the way it came, metres to climb until two thirds of the haze are below, metres added to the distance.</summary>
+	public Vector3 HazeShape { get; set; }
+	/// <summary>How much of it one sees.</summary>
+	public float HazeAmount { get; set; } = 1;
+
 	public bool ShowSky { get; set; }
+	/// <summary>How bright its picture is shown.</summary>
+	public float SkyAmount { get; set; } = 1;
 	public bool Sun { get; set; }
 	public float LampBrightness { get; set; } = 1;
 	/// <summary>Colour the light field is multiplied with. The game has one for light from above and one from below; this is their mean.</summary>
 	public Vector3 Ambient { get; set; } = Vector3.One;
 
+	/// <summary>How bright the sky is against the hour for which the stage's baked light was worked out. 1 where no time passes.</summary>
+	public Vector3 Daylight { get; set; } = Vector3.One;
+
 	static Vector3 Vec( System.Numerics.Vector3 v ) => new( v.X, v.Y, v.Z );
 
 	internal static StageLook Read( RflObject p )
 	{
-		var control = p.GetObject( "cameraControl" );
-		var auto = control.GetObject( "autoExposure" );
-		var curve = p.GetObject( "tonemap.tonemapParamGT" );
-		var color = p.GetObject( "colorContrast" );
-		var air = p.GetObject( "lightscattering" );
-		var fog = p.GetObject( "fog" );
-		var far = fog.GetObject( "distanceFogParam" );
-		var low = fog.GetObject( "heightFogParam" );
+		// Not every game has all of these groups; what is missing is switched off.
+		RflObject Group( RflObject of, string path ) => of.GetObject( path ) ?? new( null, [] );
+		var control = Group( p, "cameraControl" );
+		var auto = Group( control, "autoExposure" );
+		var curve = Group( p, "tonemap.tonemapParamGT" );
+		var color = Group( p, "colorContrast" );
+		var air = Group( p, "lightscattering" );
+		var fog = Group( p, "fog" );
+		var far = Group( fog, "distanceFogParam" );
+		var low = Group( fog, "heightFogParam" );
 		bool scatter = air.GetBool( "enable" ), distance = far.GetBool( "enable" ), height = low.GetBool( "enable" ), field = p.GetBool( "shlightfield.enable" );
 		return new StageLook
 		{
@@ -90,6 +111,23 @@ public sealed class StageLook
 		};
 	}
 
+	/// <summary>
+	/// The mean of the noise that the game's program has for haze. The game lets it drift by; here the haze is the same everywhere.
+	/// </summary>
+	const float HazeNoise = 0.6f;
+
+	/// <summary>Puts haze on the ground, or none.</summary>
+	/// <param name="thick">How thick it is, by the settings.</param>
+	/// <param name="noise">What the noise does with it: above 0 it makes it thicker, below 0 one sees less of it, at -1 only the noise's share.</param>
+	internal void SetHaze( GroundHaze? haze, float thick, float noise )
+	{
+		if ( haze is not { } h ) return;
+		float more = 1 + HazeNoise * thick * Math.Clamp( noise, 0, 1 );
+		(HazeLoss, HazeFromGas, HazeFromDrops, HazeGlow) = (Vec( h.Loss ) * more, Vec( h.FromGas ) * more, Vec( h.FromHaze ) * more, Vec( h.Glow ) * more);
+		HazeShape = new( h.Focus, h.Height, h.Start );
+		HazeAmount = 1 + (HazeNoise - 1) * Math.Clamp( -noise, 0, 1 );
+	}
+
 	/// <summary>A look between two; what can't be mixed comes from the second.</summary>
 	internal static StageLook Mix( StageLook a, StageLook b, float t )
 	{
@@ -104,7 +142,12 @@ public sealed class StageLook
 			MieFocus = F( a.MieFocus, b.MieFocus ), ScatterRange = Vector3.Lerp( a.ScatterRange, b.ScatterRange, t ),
 			FogColor = Vector3.Lerp( a.FogColor, b.FogColor, t ), FogSky = Vector2.Lerp( a.FogSky, b.FogSky, t ), DistanceFog = Vector3.Lerp( a.DistanceFog, b.DistanceFog, t ),
 			HeightFog = Vector4.Lerp( a.HeightFog, b.HeightFog, t ), HeightFogAmount = F( a.HeightFogAmount, b.HeightFogAmount ),
-			LampBrightness = F( a.LampBrightness, b.LampBrightness ), Ambient = Vector3.Lerp( a.Ambient, b.Ambient, t ),
+			HazeLoss = Vector3.Lerp( a.HazeLoss, b.HazeLoss, t ), HazeFromGas = Vector3.Lerp( a.HazeFromGas, b.HazeFromGas, t ),
+			HazeFromDrops = Vector3.Lerp( a.HazeFromDrops, b.HazeFromDrops, t ), HazeGlow = Vector3.Lerp( a.HazeGlow, b.HazeGlow, t ),
+			// Without any haze there is no shape to come from.
+			HazeShape = a.HazeLoss == Vector3.Zero ? b.HazeShape : b.HazeLoss == Vector3.Zero ? a.HazeShape : Vector3.Lerp( a.HazeShape, b.HazeShape, t ),
+			HazeAmount = a.HazeLoss == Vector3.Zero ? b.HazeAmount : b.HazeLoss == Vector3.Zero ? a.HazeAmount : F( a.HazeAmount, b.HazeAmount ),
+			SkyAmount = F( a.SkyAmount, b.SkyAmount ), LampBrightness = F( a.LampBrightness, b.LampBrightness ), Ambient = Vector3.Lerp( a.Ambient, b.Ambient, t ), Daylight = Vector3.Lerp( a.Daylight, b.Daylight, t ),
 		};
 	}
 }

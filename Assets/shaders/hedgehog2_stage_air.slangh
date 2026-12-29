@@ -18,10 +18,33 @@ float3 StageDistanceFog < Attribute( "StageDistanceFog" ); >;       // near, far
 float4 StageHeightFog < Attribute( "StageHeightFog" ); >;           // lowest, highest, near, far (metres)
 float StageHeightFogAmount < Attribute( "StageHeightFogAmount" ); >;
 
+// Haze on the ground that thins out upwards, per metre at sea level: light it takes away; light it throws towards the eye as
+// the sky does, as haze around the sun does, and of its own.
+float3 StageHazeLoss < Attribute( "StageHazeLoss" ); Default3( 0.0, 0.0, 0.0 ); >;
+float3 StageHazeFromGas < Attribute( "StageHazeFromGas" ); Default3( 0.0, 0.0, 0.0 ); >;
+float3 StageHazeFromDrops < Attribute( "StageHazeFromDrops" ); Default3( 0.0, 0.0, 0.0 ); >;
+float3 StageHazeGlow < Attribute( "StageHazeGlow" ); Default3( 0.0, 0.0, 0.0 ); >;
+float3 StageHazeShape < Attribute( "StageHazeShape" ); Default3( 0.0, 0.0, 0.0 ); >;   // how much goes on the way it came; height and start (metres)
+float StageHazeAmount < Attribute( "StageHazeAmount" ); Default( 1.0 ); >;             // how much of all that one sees
+
 static const float Metre = 39.3701;
 
 // The game keeps its cubes for a world where y is up and x points left of forward.
 float3 GameCube( float3 direction ) { return float3( direction.y, direction.z, -direction.x ); }
+
+// The haze between the eye and a place this many metres away.
+float3 StageLowHaze( float3 color, float3 look, float distance, float height )
+{
+	if ( StageHazeShape.y <= 0 ) return color;
+	float focus = StageHazeShape.x, toSun = dot( StageSunDirection, -look );
+	float3 light = StageHazeFromGas * 0.0596831 * ( 1 + toSun * toSun ) + StageHazeGlow
+		+ StageHazeFromDrops * 0.0795775 * ( 1 - focus * focus ) / pow( abs( 1 + focus * focus - 2 * focus * toSun ) + 1e-6, 1.5 );
+	// The mean thickness between the two heights, times the way.
+	float climb = max( ( g_vCameraPositionWs.z / Metre - height ) / StageHazeShape.y, 0.01 );
+	float depth = max( distance + StageHazeShape.z, 0 ) * exp( min( -height / StageHazeShape.y, 60 ) ) * ( 1 - exp( -climb ) ) / climb;
+	float3 left = exp( -StageHazeLoss * depth );
+	return lerp( color, color * ( left.r + left.g + left.b ) / 3 + light / max( StageHazeLoss, 1e-9 ) * ( 1 - left ), StageHazeAmount );
+}
 
 float3 StageAir( float3 color, float3 position )
 {
@@ -55,7 +78,7 @@ float3 StageAir( float3 color, float3 position )
 		color = lerp( color + light, haze, fog );
 	}
 	else color += light;
-	return color;
+	return StageLowHaze( color, look, distance, position.z / Metre );
 }
 
 #endif

@@ -171,6 +171,13 @@ public sealed class AcfConfig
 	/// <summary>A category by id, or null.</summary>
 	public AcfCategory Category( int id ) => categories.Find( c => c.Id == id );
 
+	/// <summary>Id of an AISAC control by its name (case-insensitive), or null.</summary>
+	public int? ControlNamed( string name )
+	{
+		foreach ( var (id, own) in controlNames ) if ( string.Equals( own, name, StringComparison.OrdinalIgnoreCase ) ) return id;
+		return null;
+	}
+
 	/// <summary>A global AISAC by name (case-insensitive), or null.</summary>
 	public AcbAisac GlobalAisac( string name ) => name != null && globalByName.TryGetValue( name, out var a ) ? a : null;
 

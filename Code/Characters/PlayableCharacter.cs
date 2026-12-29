@@ -13,7 +13,7 @@ namespace HedgehogEngine2;
 /// only sees the result.
 /// </summary>
 [Title( "Playable Character" ), Group( "Hedgehog Engine 2" ), Icon( "sprint" )]
-public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
+public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode, IFromGame
 {
 	/// <summary>From the middle of his body to the soles of his feet, units.</summary>
 	const float FeetBelow = 0.52f * He2Space.Scale;
@@ -34,13 +34,10 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 
 	[Property, Hide] public OldBody Before { get; set; }
 
-	/// <summary>Where he came from, if anywhere. Without it he goes.</summary>
-	[Property] public GameObject Stand { get; set; }
-
 	ShadowMotion motion;
 	PlayerWorld world;
 	Vector3 wanted;
-	bool placedOnce, stood, aside, seated;
+	bool placedOnce, aside, seated;
 
 	/// <summary>The mounted game, or null when it went away.</summary>
 	public He2Mount Host => He2Mount.Find( Game );
@@ -55,6 +52,8 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	[Sync] public Vector3 Facing { get; set; } = Vector3.Forward;
 	[Sync] public Vector3 Speed { get; set; }
 	[Sync] public bool Boosting { get; set; }
+	/// <summary>The faster boost of Sonic Frontiers, with all the Rings he can hold.</summary>
+	[Sync] public bool PowerBoosting { get; set; }
 	[Sync] public int Rings { get; set; }
 
 	/// <summary>The middle of his body, in the world.</summary>
@@ -64,15 +63,16 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 
 	// ---------------------------------------------------------------- in and out
 
-	/// <summary>Turns a player into a character. Call it where the player is controlled; null when it isn't possible.</summary>
-	public static PlayableCharacter Become( PlayerController player, string character, string game = "shadowgenerations", GameObject stand = null, string moves = "" )
+	/// <summary>Turns a player into a character, here or at a place. Call it where the player is controlled; null when it isn't possible.</summary>
+	public static PlayableCharacter Become( PlayerController player, string character, string game = "shadowgenerations", string moves = "", Vector3? at = null )
 	{
 		if ( !player.IsValid() || player.IsProxy || He2Mount.Find( game ) is not { } host || host.GetByPath( host.Asset( character + ".vmdl" ) ) is null ) return null;
 		foreach ( var old in player.GetComponents<PlayableCharacter>( true ).ToArray() ) old.Leave();
 		var made = player.GameObject.AddComponent<PlayableCharacter>( false );
-		(made.Game, made.Character, made.Stand, made.Moves) = (game, character, stand, moves ?? "");
+		(made.Game, made.Character, made.Moves) = (game, character, moves ?? "");
 		// Written down before anything changes: other machines get the player as he is afterwards.
 		made.Before = OldBody.Of( player );
+		if ( at is { } place ) player.WorldPosition = place;
 		made.MakeBody();
 		made.Enabled = true;
 		player.GameObject.Network.Refresh();
@@ -106,8 +106,9 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		// In a stage the gauge is earned; elsewhere there is little to earn it with.
 		if ( StageInfo.Of( Scene ) is not { } stage ) motion.ChaosGauge = rules.TimeStop.GaugeMax;
 		else Begin( stage );
-		(stood, appeared, aside) = (Stand.IsValid(), 0, false);
-		PassStand( true );
+		(appeared, aside) = (0, false);
+		// The key that made the player him is still down, and it is on one of his moves: every key has to be let go first.
+		lent = (MotionButtons)~0;
 		// Before his first step: what that tells the animation would be lost otherwise, and he'd run on in his standing pose.
 		FindBody();
 		Show();
@@ -115,41 +116,9 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		LookAhead( Controller.EyeAngles.yaw );
 	}
 
-	/// <summary>
-	/// Whoever becomes him where a stage lets players in begins where the game does: standing, running or in the air. The
-	/// place he came from stays his checkpoint, because some starts have no ground and need something else to go right.
-	/// </summary>
-	void Begin( StageInfo stage )
-	{
-		const float Near = 20 * He2Space.Scale;
-		if ( !stage.HasStart || stage.StartType is not ("STAND" or "RUNNING" or "FALL") ) return;
-		if ( !Scene.GetAllComponents<SpawnPoint>().Any( s => s.WorldPosition.Distance( WorldPosition ) < Near ) ) return;
-		var way = stage.Start.Rotation.Forward;
-		motion.Teleport( MotionSpace.Metres( stage.Start.Position ), MotionSpace.Axes( way ) );
-		if ( stage.StartType == "RUNNING" && stage.StartSpeed > 0 ) motion.Launch( new MotionLaunch { Velocity = MotionSpace.Metres( way * stage.StartSpeed ), Grounded = true } );
-		Controller.EyeAngles = way.EulerAngles.WithRoll( 0 );
-	}
-
-	/// <summary>
-	/// The one he was taken from stands right in front of him, in a stage where he starts running. While he is played he goes
-	/// through it, by the sandbox's own tag for things that only touch the world. To that tag a map's terrain isn't world: the
-	/// stand has to be held or it would sink into the ground.
-	/// </summary>
-	void PassStand( bool through )
-	{
-		if ( !Stand.IsValid() ) return;
-		Stand.Tags.Set( "nocollide_props", through );
-		if ( Stand.GetComponent<Rigidbody>() is not { IsProxy: false } mass ) return;
-		if ( through ) standLoose = mass.MotionEnabled;
-		mass.MotionEnabled = !through && standLoose;
-	}
-
-	bool standLoose = true;
-
 	protected override void OnDisabled()
 	{
 		motion = null;
-		if ( !IsProxy ) PassStand( false );
 		FreeTime();
 		Silence();
 		ShowOthers();
@@ -172,14 +141,21 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	/// <summary>The numbers he moves by, also on machines that only watch.</summary>
 	internal ShadowRules Numbers => motion?.Rules ?? (Host is { } host ? Read( host, ShadowRules.Forward ) : null);
 
-	static readonly Dictionary<(string Game, string Mode), ShadowRules> numbers = new();
+	CharacterKit kit;
+	/// <summary>What his game calls the things that belong to him.</summary>
+	internal CharacterKit Kit => kit ??= CharacterKit.Of( Game, Character );
 
-	/// <summary>The game's numbers for one kind of play; read once.</summary>
-	static ShadowRules Read( He2Mount host, string mode )
+	static readonly Dictionary<(string Game, string File, string Mode), ShadowRules> numbers = new();
+
+	/// <summary>The game's numbers for one kind of play; read once. Null when he has none for it.</summary>
+	ShadowRules Read( He2Mount host, string mode )
 	{
-		if ( numbers.TryGetValue( (host.Ident, mode), out var known ) ) return known;
-		if ( host.Library.Get( "character/playercommon" )?.Find( "player_common", "rfl" ) is not { } entry ) return null;
-		return numbers[(host.Ident, mode)] = new ShadowRules( RflFile.Read( entry, SxsgTemplates.Get() ).Root, mode );
+		var key = (host.Ident, Kit.Numbers, mode);
+		if ( numbers.TryGetValue( key, out var known ) ) return known;
+		if ( host.Library.Get( "character/playercommon" )?.Find( Kit.Numbers, "rfl" ) is not { } entry ) return null;
+		var root = RflFile.Read( entry, host.Templates ).Root;
+		if ( root.GetObject( mode ) is null ) return null;
+		return numbers[key] = host.Game == He2Game.Frontiers ? FrontiersRules.Read( root, mode ) : new ShadowRules( root, mode );
 	}
 
 	internal static void Forget() => numbers.Clear();
@@ -202,8 +178,16 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 	public override void AddVelocity() { }
 	public override Vector3 UpdateMove( Rotation eyes, Vector3 input ) => Vector3.Zero;
 
-	/// <summary>His head, for whoever aims at the player's eyes. The controller asks once more after he is gone.</summary>
-	public override Transform CalculateEyeTransform() => !this.IsValid() ? base.CalculateEyeTransform() : new( Middle + Up * 0.35f * He2Space.Scale, Controller.EyeAngles.ToRotation() );
+	/// <summary>
+	/// His head, for whoever aims at the player's eyes. They look where the picture does, but with a menu open, and for the
+	/// menus of other machines, at the ground before him. The controller asks once more after he is gone.
+	/// </summary>
+	public override Transform CalculateEyeTransform()
+	{
+		if ( !this.IsValid() ) return base.CalculateEyeTransform();
+		var eyes = Middle + Up * 0.35f * He2Space.Scale;
+		return new( eyes, IsProxy || Mouse.Active ? Rotation.LookAt( GroundAhead( eyes ) - eyes ) : Controller.EyeAngles.ToRotation() );
+	}
 
 	/// <summary>
 	/// Noclip or a seat has taken the player over, so he is no longer stepped: whatever was going on ends, and he stands.
@@ -223,6 +207,7 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		// The mouse and the Use key are the player's own again: that is how a seat is left.
 		Controller.UseLookControls = Before?.UseLookControls ?? true;
 		(runway, bend, banned, down, tapped, pressed, stick) = (null, null, MotionButtons.None, default, default, default, default);
+		runsOut = fallsIn = handover = 0;
 		StandAt( motion.Position, motion.Facing );
 		FindBody();
 		seated = false;
@@ -280,15 +265,27 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		}
 		// Something else moved the player (a teleport, a lift out of trouble): he goes on from there.
 		float moved = placedOnce ? WorldPosition.Distance( wanted ) / He2Space.Scale : 0;
+		// What carries him by the hands says where he is: scenery he is pulled past doesn't take him off it.
+		if ( moved is > 0.5f and <= 5 && motion.State == MoveState.Hang )
+		{
+			WorldPosition = wanted;
+			moved = 0;
+		}
 		if ( moved > 0.5f )
 		{
 			NoticeTurn();
 			motion.Teleport( MotionSpace.Metres( WorldPosition + Vector3.Up * (OldBody.Low - FeetBelow) ), turned is { } way ? MotionSpace.Axes( way.WithPitch( 0 ).Forward ) : motion.Facing );
 			if ( moved > 5 || turned is not null ) LookAhead( turned?.yaw ?? seen.Yaw() );
+			if ( moved > 5 )
+			{
+				runsOut = fallsIn = 0;
+				StageClock.WakeNear( Scene, WorldPosition );
+			}
 		}
 		turned = null;
 
 		if ( !Climb( Time.Delta ) ) Advance( Time.Delta );
+		if ( !Gone ) Open( Time.Delta );
 		if ( Gone ) return;
 		// Moved by its velocity, the body meets triggers on the way and other machines see it glide.
 		Controller.Body.Velocity = (wanted - WorldPosition) / Time.Delta;
@@ -351,6 +348,7 @@ public sealed partial class PlayableCharacter : Sandbox.Movement.MoveMode
 		Facing = MotionSpace.Direction( motion.Facing );
 		Speed = MotionSpace.Units( motion.Velocity );
 		Boosting = motion.Boosting;
+		PowerBoosting = motion.PowerBoosting;
 		Rings = motion.Rings;
 	}
 

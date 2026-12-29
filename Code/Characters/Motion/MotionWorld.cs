@@ -90,6 +90,8 @@ public interface IMotionWorld
 		float far = Vector3.Distance( from, target.Position );
 		return Sweep( from, target.Position, 0.1f, out var hit ) && hit.Fraction * far < far - 1;
 	}
+	/// <summary>Whether the player sees this place on the screen: he only aims for what is in the picture.</summary>
+	bool InPicture( Vector3 position ) => true;
 	/// <summary>Whether a sphere touches a target's body, where that is known.</summary>
 	bool Touches( Vector3 centre, float radius, in MotionTarget target ) => false;
 }
@@ -110,6 +112,28 @@ public enum MotionButtons
 	Drift = 64,
 	ChaosSpear = 128,
 	ChaosControl = 256,
+}
+
+/// <summary>What a player can switch off in the settings. Running, jumping and being hurt always work.</summary>
+[Flags]
+public enum MotionAbilities
+{
+	None = 0,
+	DoubleJump = 1,
+	HomingAttack = 2,
+	/// <summary>The dash through the air when there is nothing to home in on.</summary>
+	AirDash = 4,
+	Boost = 8,
+	AirBoost = 16,
+	Stomp = 32,
+	Slide = 64,
+	QuickStep = 128,
+	Drift = 256,
+	WallJump = 512,
+	Grinding = 1024,
+	ChaosSpear = 2048,
+	ChaosControl = 4096,
+	All = 8191,
 }
 
 /// <summary>What the player asks for in one step.</summary>
@@ -159,4 +183,6 @@ public struct MotionLaunch
 	public Vector3? From;
 	public float NoControl, KeepDistance, KeepTime;
 	public bool Grounded;
+	/// <summary>Thrown by a spring: he follows the arc of the throw to its end. Springs that keep their speed over a distance needn't say so.</summary>
+	public bool Route;
 }

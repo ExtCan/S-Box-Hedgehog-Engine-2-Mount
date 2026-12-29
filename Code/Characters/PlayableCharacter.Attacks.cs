@@ -12,7 +12,7 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 	string striking;
 	bool charged;
 
-	StageParameters Table => NpcFiles.Config( Host, "character/playercommon/player_common" );
+	StageParameters Table => NpcFiles.Config( Host, "character/playercommon/" + Kit.Numbers );
 
 	/// <summary>Everything he touches while he attacks is hit once, until the attack is over.</summary>
 	void Strike()
@@ -23,14 +23,15 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 			MoveState.Homing or MoveState.JumpDash => HomingTags.Homing,
 			MoveState.Stomp or MoveState.StompLand => HomingTags.Stomp,
 			MoveState.Slide => HomingTags.Slide,
-			MoveState.Jump or MoveState.DoubleJump or MoveState.Spin => HomingTags.Spin,
+			MoveState.Jump or MoveState.DoubleJump or MoveState.Spin or MoveState.SpinDash => HomingTags.Spin,
 			_ => HomingTags.Boost,
 		};
 		if ( tag != striking ) struck.Clear();
 		striking = tag;
 		if ( tag is null ) return;
 		foreach ( var thing in Scene.FindInPhysics( new Sphere( Middle, Reach ) ) )
-			if ( thing.GetComponentInParent<IDamageable>() is Component { Active: true } victim && world.CanHarm( victim ) ) Hit( victim, tag );
+			if ( thing.GetComponentInParent<IDamageable>() is Component { Active: true } victim && world.CanHarm( victim )
+				&& (tag != HomingTags.Boost || victim is not HedgehogNpc || Kit.BoostHurts( mode )) ) Hit( victim, tag );
 	}
 
 	void Hit( Component victim, string tag )
@@ -44,10 +45,10 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 	}
 
 	/// <summary>The attack's place in the game's table.</summary>
-	static string AttackName( string tag ) => "common.attack." + tag switch
+	string AttackName( string tag ) => "common.attack." + tag switch
 	{
 		HomingTags.Homing => "homingAttack", HomingTags.Stomp => "stomping", HomingTags.Slide => "sliding",
-		HomingTags.Boost => "boostAttack", HomingTags.Spear => "chaosSpear", _ => "spinAttack",
+		HomingTags.Boost => "boostAttack", HomingTags.Spear => "chaosSpear", _ => State == MoveState.SpinDash ? "spinDash" : "spinAttack",
 	} + ".";
 
 	/// <summary>Only the host counts health in a networked game.</summary>
@@ -137,7 +138,7 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 	void IDamageable.IEvents.OnDied( IDamageable.DeathEvent e )
 	{
 		if ( e.Victim == GameObject && falls ) Collapse();
-		if ( e.DamageInfo.Attacker != GameObject || e.Victim == GameObject ) return;
+		if ( e.DamageInfo.Attacker != GameObject || e.Victim == GameObject || !Kit.Chaos ) return;
 		var kind = (e.Victim.GetComponent<HedgehogNpc>()?.Kind ?? "").Replace( "_", "" );
 		var table = NpcFiles.Config( Host, "misc/gameparam/light_gauge" );
 		float gain = 0;
@@ -153,7 +154,7 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 	[Rpc.Owner]
 	public void AddChaos( float amount )
 	{
-		if ( motion is null || motion.TimeStopped ) return;
+		if ( motion is null || motion.TimeStopped || !Kit.Chaos ) return;
 		float full = motion.Rules.TimeStop.GaugeMax, before = motion.ChaosGauge;
 		motion.ChaosGauge = MathF.Min( before + amount, full );
 		if ( before < full && motion.ChaosGauge >= full )
@@ -171,5 +172,5 @@ public sealed partial class PlayableCharacter : Component.IDamageable.IEvents
 	}
 
 	[Rpc.Broadcast( NetFlags.OwnerOnly )]
-	void DropRings( int count ) => StageRings.Scatter( Scene, Middle, count );
+	void DropRings( int count ) => StageRings.Scatter( Scene, Host, Middle, count );
 }

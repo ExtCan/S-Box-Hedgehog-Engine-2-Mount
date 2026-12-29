@@ -32,7 +32,7 @@ static class CueWaves
 		HcaAudio wave = null;
 		var pcm = await GameTask.RunInThreadAsync( () =>
 		{
-			wave = voice.Sheet.DecodeWaveform( voice.WaveformIndex, key, stopAtLoopEnd: true );
+			wave = voice.Decode( key, stopAtLoopEnd: true );
 			if ( wave.Channels == 1 && !IsPanned( voice ) || wave.Channels == 2 ) return wave.ToPcm16Bytes();
 			return new CueClip { Samples = wave.Channels == 1 ? CuePan.Place( wave.Samples, voice.PanAngle ) : CuePan.ToStereo( wave.Samples, wave.Channels ) }.ToBytes();
 		} );
@@ -52,13 +52,13 @@ sealed class CueStream
 	/// <summary>Seconds kept decoded ahead. Decoding doesn't wait for frames, so this only has to cover a busy machine.</summary>
 	const float Buffer = 0.75f;
 
-	readonly HcaPcmReader reader;
+	readonly IPcmReader reader;
 	readonly int channels;
 	SoundStream stream;
 	SoundHandle handle;
 	bool closed, done;
 
-	CueStream( HcaPcmReader reader )
+	CueStream( IPcmReader reader )
 	{
 		this.reader = reader;
 		channels = Math.Min( reader.Channels, 2 );
@@ -69,7 +69,7 @@ sealed class CueStream
 		short[] first = null;
 		var stream = await GameTask.RunInThreadAsync( () =>
 		{
-			var reader = new HcaPcmReader( voice.Sheet.ReadWaveform( voice.WaveformIndex ), key, voice.Sheet.SubkeyOf( voice.WaveformIndex ) );
+			var reader = voice.OpenReader( key );
 			if ( voice.SeekMs > 0 ) reader.Seek( (int)(voice.SeekMs / 1000.0 * reader.SampleRate) );
 			var s = new CueStream( reader );
 			first = s.Decode( (int)(reader.SampleRate * Buffer) );
@@ -87,6 +87,7 @@ sealed class CueStream
 		var output = new short[frames * channels];
 		var raw = reader.Channels > 2 ? new short[4096 * reader.Channels] : null;
 		int at = 0;
+		bool turned = false;
 		while ( at < frames )
 		{
 			int end = reader.Loops ? reader.LoopEnd : -1, got;
@@ -97,9 +98,11 @@ sealed class CueStream
 				CuePan.FoldInto( raw, reader.Channels, output.AsSpan( at * channels ), got );
 			}
 			at += got;
-			if ( got > 0 ) continue;
-			if ( !reader.Loops ) { done = true; break; }
+			if ( got > 0 ) { turned = false; continue; }
+			// A loop with nothing in it would go round for ever.
+			if ( !reader.Loops || turned ) { done = true; break; }
 			reader.Seek( reader.LoopStart );
+			turned = true;
 		}
 		return at == frames ? output : output[..(at * channels)];
 	}
