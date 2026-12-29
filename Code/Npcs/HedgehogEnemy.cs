@@ -65,6 +65,9 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 	/// <summary>Metres it sees.</summary>
 	protected float SightRange { get; private set; }
 
+	/// <summary>The same for a kind whose files say nothing about it.</summary>
+	protected virtual float UsualSight => 0;
+
 	protected bool Stunned { get; private set; }
 	TimeSince seen;
 
@@ -75,6 +78,7 @@ public abstract partial class HedgehogEnemy : HedgehogNpc, IHomingTarget
 		if ( Senses.IsValid() )
 		{
 			(SightRange, float angle) = Sight( P, Config );
+			if ( SightRange <= 0 ) SightRange = UsualSight;
 			(Senses.SightRange, Senses.FieldOfView, Senses.HearingRange) = (SightRange * M, Math.Clamp( angle, 1, 360 ), 0);
 			Senses.Enabled = SightRange > 0;
 		}

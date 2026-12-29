@@ -136,6 +136,8 @@ public sealed class He2MaterialMotion
 				if ( material.Archive.Find( material.Name + ending, extension ) is not { } entry ) continue;
 				var file = MirageAnimationFile.Read( entry.Read(), kind );
 				if ( !string.Equals( file.Target, material.Name, StringComparison.OrdinalIgnoreCase ) ) continue;
+				// A body that can dissolve brings the motion for it along under its material's name. It is played once, at the end.
+				if ( kind == MirageAnimationKind.Material && material.Name.EndsWith( "_vanish", StringComparison.OrdinalIgnoreCase ) ) break;
 				result.Add( file );
 				break;
 			}

@@ -476,7 +476,29 @@ public sealed class DoomsEye : HedgehogEnemy
 	float along;
 	bool shielded;
 	protected override float StunTime => P.Number( "stunTime" );
-	protected override string DeadSound => "enm_doomseye_retreat";
+
+	/// <summary>The haze around it, and the barrier: the game has a look of it for each of the last five hits it takes.</summary>
+	List<HedgehogEffect> haze, barrier = [];
+	int shown;
+
+	protected override void OnUpdate()
+	{
+		base.OnUpdate();
+		if ( !this.IsValid() || Application.IsHeadless || Mount is null || !Motion.IsValid() || !Motion.Ready ) return;
+		haze ??= StartSet( "aura_loop" );
+		int strength = Dying || Hidden ? 0 : Math.Min( BarrierLeft, 5 );
+		if ( strength == shown ) return;
+		foreach ( var part in barrier ) if ( part.IsValid() ) part.Stop();
+		barrier = strength > 0 ? StartSet( $"barrier0{strength}_loop" ) : [];
+		shown = strength;
+	}
+
+	/// <summary>There is no wreck of it: beaten, it flees.</summary>
+	protected override IEnumerator Perish( DamageInfo hit )
+	{
+		Say( "enm_doomseye_retreat" );
+		yield return PlayOut( "ESCAPE_F", 4 );
+	}
 
 	protected override IEnumerator Live()
 	{

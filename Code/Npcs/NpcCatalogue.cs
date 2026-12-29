@@ -156,8 +156,10 @@ static class NpcCatalogue
 
 		yield return Small( "chaospillar", "P-1 Artificial Chaos", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01c11" ) with { Like = "chaospillarType=Normal" };
 		yield return Small( "chaospillar_guard", "Shielded Artificial Chaos", "chaospillar", "enm_chaospillar", typeof( ChaosPillar ), "enm_chaospillar", "Chaospillar", "w01h11" ) with { Like = "chaospillarType=Guard" };
-		yield return Small( "chaosfly", "P-100 Artificial Chaos", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w01h11" ) with { Like = "chaosflyType=Normal", Body = "bodyCollisionParam.blockCollisionParam" };
-		yield return Small( "chaosfly_split", "Splitting Artificial Chaos", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w00r08" ) with { Like = "chaosflyType=Division", Body = "bodyCollisionParam.blockCollisionParam" };
+		// Its file measures the ball from the helmet. This is the same ball, from the middle it is placed by.
+		var ball = (Radius: 1.2f, Length: 0f, Middle: -0.3f);
+		yield return Small( "chaosfly", "P-100 Artificial Chaos", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w01h11" ) with { Like = "chaosflyType=Normal", Solid = ball };
+		yield return Small( "chaosfly_split", "Splitting Artificial Chaos", "chaosfly", "enm_chaosfly", typeof( ChaosFly ), "enm_chaosfly", "Chaosfly", "w00r08" ) with { Like = "chaosflyType=Division", Solid = ball };
 		yield return Small( "chaosflycell", "Cell (Artificial Chaos)", "chaosflycell", "enm_chaosflycell", typeof( ChaosFlyCell ), "", "Chaosflycell", "w00r08" ) with { Config = "enemy/chaosfly/enm_chaosfly", Body = "cellCollisionParam.blockCollisionParam" };
 
 		yield return Small( "doom_soldier", "Black Warrior", "dsoldier", "enm_dsoldier", typeof( DoomSoldier ), "enm_dsoldier", "Soldier", "w01h21" ) with { Idle = "IDLE", Weapon = "enemy/dsoldier/enm_dsoldier_sword.vmdl", WeaponBone = "Cos_Weapon_R" };

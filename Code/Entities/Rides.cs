@@ -81,6 +81,19 @@ public sealed class UpReelGimmick : StageGimmick, IHomingTarget
 	{
 		off = P.Flag( "eventDriven" );
 		hanging = length = P.Number( "length" ) * M;
+		HangUp();
+	}
+
+	/// <summary>
+	/// Put down by a player it stands on the ground like everything else, with its handle deep in the earth. It goes up until
+	/// the handle hangs where hands can reach it.
+	/// </summary>
+	void HangUp()
+	{
+		if ( IsProxy || !GameObject.Tags.Has( "removable" ) ) return;
+		var up = Direction( 0, 1, 0 );
+		var ground = Scene.Trace.Ray( WorldPosition + up * M / 2, WorldPosition - up * (length + Held) ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "player", "npc", "debris" ).Run();
+		if ( ground.Hit ) WorldPosition = ground.HitPosition + up * (length + Held + 1.4f * M);
 	}
 
 	public override void Signal( StageSignal signal ) => off = signal != StageSignal.On;

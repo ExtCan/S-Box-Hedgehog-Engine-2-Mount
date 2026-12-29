@@ -114,6 +114,7 @@ sealed class StageBehaviours( StageObject info, List<(LookPart Part, GameObject 
 				break;
 			case "WindRoad": go.AddComponent<WindRoadGimmick>().Ribbon = files.Model( "w03_obj_windroad" ); break;
 			case "WindRoadSwitch": Ball( p.Number( "collisionRadius", 1.5f ) ); go.AddComponent<PinwheelGimmick>(); break;
+			case "GFieldBox": go.AddComponent<GravityField>(); break;
 			case "Eagle": Ball( p.Number( "collisionRadius", 1.5f ) ); go.AddComponent<EagleGimmick>(); break;
 			case "Geyser":
 			{

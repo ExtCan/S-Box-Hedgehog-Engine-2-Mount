@@ -80,7 +80,7 @@ public sealed class TrapSpringGimmick : StageGimmick
 	}
 }
 
-/// <summary>Dash panels, dash rollers and dash rings: a push along the object's forward.</summary>
+/// <summary>Dash panels, dash rollers and dash rings: a push along the object's forward; a ring throws out at its back.</summary>
 [Title( "Dash" ), Group( "Hedgehog Engine 2 Stage" ), Icon( "double_arrow" )]
 public sealed class DashGimmick : StageGimmick
 {
@@ -104,7 +104,8 @@ public sealed class DashGimmick : StageGimmick
 	{
 		if ( gone || who.Riding ) return;
 		bool ring = IsRing;
-		var way = Direction( 0, 0, 1 );
+		// In the stages a ring's back, not its front, points at the next one.
+		var way = Direction( 0, 0, ring ? -1 : 1 );
 		float speed = P.Number( "speed" ) * M;
 		// Whoever is faster already keeps the speed, unless the panel is set to override it.
 		if ( !ring && !P.Flag( "isOverrideVelocity" ) ) speed = MathF.Max( speed, Vector3.Dot( who.Velocity, way ) );

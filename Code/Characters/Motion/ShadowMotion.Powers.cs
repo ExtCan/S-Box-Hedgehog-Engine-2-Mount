@@ -187,7 +187,7 @@ public sealed partial class ShadowMotion
 			return;
 		}
 		var level = Flat( Velocity, WorldUp );
-		Velocity = Unit( level, Vector3.Zero ) * MathF.Max( level.Length() - rule.DeceleForce * dt, 0 ) + WorldUp * Velocity.Y;
+		Velocity = Unit( level, Vector3.Zero ) * MathF.Max( level.Length() - rule.DeceleForce * dt, 0 ) + WorldUp * Rise( Velocity );
 		Pull( AirGravity * rule.GravityScale, dt );
 		if ( MoveInAir( dt ) )
 		{

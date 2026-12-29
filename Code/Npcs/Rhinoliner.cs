@@ -160,4 +160,7 @@ public sealed class Rhinoliner : HedgehogEnemy
 	internal void Wake() => woken = true;
 
 	protected override float FlyTime => 0.8f;
+
+	/// <summary>In a stage it waits for its signal. On its own it has to see somebody; how far is not in the game's files.</summary>
+	protected override float UsualSight => Marker.IsValid() ? 0 : 30;
 }

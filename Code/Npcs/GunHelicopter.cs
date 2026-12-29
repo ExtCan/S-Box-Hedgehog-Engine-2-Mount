@@ -12,7 +12,14 @@ public sealed class GunHelicopter : HedgehogEnemy
 	bool woken;
 	internal void Wake() => woken = true;
 
-	protected override string DeadEffect => $"ef_en_{Info.Short}_missile02";
+	/// <summary>All rockets of this part of the game burst with this one. The two effects named after its own rocket are its flame, and burn for ever.</summary>
+	const string Explosion = "ef_com_missile_exp01";
+
+	/// <summary>Nothing in the files says how far it sees, so: as far as its rockets go.</summary>
+	protected override float UsualSight => Math.Clamp( Speed * P.Number( "attackCannonLifeTime", 2 ), 30, 60 );
+	float Speed => P.Number( "attackCannonSpeed", 20 );
+
+	protected override string DeadEffect => Explosion;
 	protected override string DeadSound => "enm_common_dead";
 	protected override float FlyTime => P.Number( "blowOffTime", 2 );
 
@@ -68,13 +75,15 @@ public sealed class GunHelicopter : HedgehogEnemy
 	void Launch()
 	{
 		var from = Motion.Bone( tube++ % 2 == 0 ? "Missile_A_L" : "Missile_A_R" ).Position;
-		Fire( "rocket", from, TargetAt - from, Target );
+		var way = TargetAt - from;
+		Fire( "rocket", from, way, Target );
+		Burst( $"ef_en_{Info.Short}_missile01_shot01", from, Rotation.LookAt( way ) );
 		Say( "enm_egggunner_missile_shot" );
 	}
 
 	private protected override ShotKind Shot( string name ) => new()
 	{
-		Speed = P.Number( "attackCannonSpeed", 20 ), Life = MathF.Max( P.Number( "attackCannonLifeTime" ), 40 / MathF.Max( P.Number( "attackCannonSpeed" ), 1 ) ), Blast = P.Number( "attackCannonRadius" ), Model = Info.Extra.FirstOrDefault(),
-		Trail = $"ef_en_{Info.Short}_missile01", HitEffect = $"ef_en_{Info.Short}_missile02", HitSound = "enm_egggunner_missile_hit",
+		Speed = Speed, Life = MathF.Max( P.Number( "attackCannonLifeTime" ), 40 / MathF.Max( P.Number( "attackCannonSpeed" ), 1 ) ), Blast = P.Number( "attackCannonRadius" ), Model = Info.Extra.FirstOrDefault(),
+		Trail = $"ef_en_{Info.Short}_missile01", HitEffect = Explosion, HitSound = "enm_egggunner_missile_hit",
 	};
 }

@@ -1,3 +1,4 @@
+using System;
 using HedgehogEngine2.Formats;
 using HedgehogEngine2.Formats.Level;
 
@@ -50,10 +51,17 @@ sealed class StageScenery
 				var renderer = go.AddComponent<ModelRenderer>();
 				renderer.Model = model;
 				// Detailed models that have a simple shadow caster beside them cast none themselves.
-				renderer.RenderType = use == PointCloudModelUse.ShadowOnly ? ModelRenderer.ShadowRenderType.ShadowsOnly
+				renderer.RenderType = use == PointCloudModelUse.ShadowOnly || OnlyCasts( model ) ? ModelRenderer.ShadowRenderType.ShadowsOnly
 					: instance.ResourceName.Contains( "_noshadow" ) ? ModelRenderer.ShadowRenderType.Off
 					: ModelRenderer.ShadowRenderType.On;
 			}
 		}
 	}
+
+	/// <summary>
+	/// Whether a model is one of those simple shadow casters: not all have a name that says so, but all have a material
+	/// made for it. Drawn, they would lie as black patches on and in the detailed model.
+	/// </summary>
+	static bool OnlyCasts( Model model ) =>
+		model.Materials.Any( m => m.IsValid() && m.Name.Contains( "shadow_mat", StringComparison.OrdinalIgnoreCase ) );
 }

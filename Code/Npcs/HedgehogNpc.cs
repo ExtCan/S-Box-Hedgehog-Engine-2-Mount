@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using HedgehogEngine2.Formats;
+using HedgehogEngine2.Formats.Animation;
 using HedgehogEngine2.Formats.AnimGraph;
 using Sandbox.Npcs;
 
@@ -92,6 +93,21 @@ public abstract class HedgehogNpc : BaseNpc
 	/// <summary>What it does from the start on. When it comes to an end it begins again.</summary>
 	protected abstract IEnumerator Live();
 
+	/// <summary>
+	/// Bodies that can dissolve bring the motion for it along under their material's name, and motions named like that run on and
+	/// on. On a copy of its own it stays at the beginning: nothing of the body is missing.
+	/// </summary>
+	void StayWhole()
+	{
+		foreach ( var entry in Home?.OfExtension( "mat-anim" ) ?? [] )
+		{
+			if ( !entry.Name.EndsWith( "_vanish", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var file = MirageAnimationFile.Read( entry.Read(), MirageAnimationKind.Material );
+			foreach ( var own in He2MaterialMotion.CopyFor( Renderer, file.Target ) ) own.Show( file, 0, false );
+		}
+	}
+	bool whole;
+
 	protected override void Think()
 	{
 		if ( Mover is null || Carried || Motion.IsValid() && !Motion.Ready ) return;
@@ -105,6 +121,7 @@ public abstract class HedgehogNpc : BaseNpc
 		if ( !this.IsValid() ) return;
 		if ( Dying && Networking.IsHost ) Routine.Step();
 		if ( !this.IsValid() ) return;
+		if ( !whole && Motion.IsValid() && Motion.Ready ) { whole = true; if ( !Application.IsHeadless ) StayWhole(); }
 		clips?.Step( Time.Delta );
 		Humming();
 		EndLasting();
@@ -194,6 +211,10 @@ public abstract class HedgehogNpc : BaseNpc
 			cue => He2Audio.PlayOn( Mount, cue, GameObject, Vector3.Up * Size.z, 1, Home ) );
 		clips.Heard( e );
 	}
+
+	/// <summary>Starts one of the sets of effects that no clip asks for: the game starts them from code. They end with the body.</summary>
+	protected List<HedgehogEffect> StartSet( string name ) =>
+		NpcFiles.Effects( Mount, Home, Info?.Machine )?.FindSet( $"trg_{Info.Machine}@{name}" ) is { } set ? set.Emitters.Select( e => He2Effects.Play( Renderer, Mount, Home, e ) ).ToList() : [];
 
 	/// <summary>A sound that goes on for as long as its name is here, such as an engine.</summary>
 	[Sync] public string Hum { get; protected set; } = "";

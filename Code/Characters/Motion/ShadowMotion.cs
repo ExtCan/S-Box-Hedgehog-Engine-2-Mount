@@ -103,14 +103,17 @@ public sealed partial class ShadowMotion
 		|| State is MoveState.Jump or MoveState.DoubleJump && StateTime >= rules.Jump.PreActionTime
 		|| State == MoveState.AirBoost && StateTime < rules.AirBoost.AttackTime || Boosting && Grounded;
 
-	Vector3 WorldUp => Vector3.UnitY;
+	/// <summary>Away from where he falls: up, but in the parts of a stage that have a gravity of their own.</summary>
+	public Vector3 WorldUp { get; private set; } = Vector3.UnitY;
+	/// <summary>How much of a direction goes up.</summary>
+	float Rise( Vector3 way ) => Vector3.Dot( way, WorldUp );
 	bool Control => noControl <= 0;
 	bool Upright => Vector3.Dot( groundNormal, WorldUp ) >= ((groundFlags & GroundFlags.NotStand) != 0 ? 0.9999f : MathF.Cos( rules.Common.LandingMaxSlope * ToRadians ));
 
 	/// <summary>Puts him somewhere, standing still.</summary>
 	public void Teleport( Vector3 position, Vector3 facing )
 	{
-		up = groundNormal = WorldUp;
+		up = groundNormal = WorldUp = world.Up( position );
 		centre = position + up * (Radius + Skin);
 		heading = Unit( Flat( facing, up ), Vector3.UnitZ );
 		Velocity = Vector3.Zero;
@@ -133,6 +136,7 @@ public sealed partial class ShadowMotion
 		toldEvents = 0;
 		if ( !(dt > 0 && dt < 1) ) return;
 
+		WorldUp = world.Up( centre );
 		input = wanted;
 		var pressed = wanted.Held & ~held;
 		held = wanted.Held;
@@ -275,7 +279,7 @@ public sealed partial class ShadowMotion
 
 	/// <summary>Ground, but too steep to land on: between the 50° and the 80° of the data.</summary>
 	bool TooSteep( in SurfaceHit hit ) => (hit.Flags & (GroundFlags.Unsupported | GroundFlags.Wall)) == 0
-		&& hit.Normal.Y < MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians ) && hit.Normal.Y >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians );
+		&& Rise( hit.Normal ) < MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians ) && Rise( hit.Normal ) >= MathF.Cos( rules.Common.SlidingMaxSlope * ToRadians );
 
 	/// <summary>Out of whatever moved into him, but not into something else.</summary>
 	void SqueezeOut()
@@ -320,7 +324,7 @@ public sealed partial class ShadowMotion
 			centre += way * gone;
 			motion = way * (length - gone);
 			if ( Vector3.Dot( way, hit.Normal ) >= 0 ) continue;
-			if ( hit.Rim != Vector3.Zero && centre.Y - Radius + StepHeight >= hit.Point.Y )
+			if ( hit.Rim != Vector3.Zero && Rise( centre - hit.Point ) - Radius + StepHeight >= 0 )
 			{
 				// The sphere rolls up over the edge of a step. He stays as upright and as fast as he is.
 				stepped = true;
@@ -335,7 +339,7 @@ public sealed partial class ShadowMotion
 				Follow( hit );
 				continue;
 			}
-			if ( hit.Normal.Y >= MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians ) && CanLandOn( hit ) )
+			if ( Rise( hit.Normal ) >= MathF.Cos( rules.Common.ActiveLandingSlope * ToRadians ) && CanLandOn( hit ) )
 			{
 				// Too sharp a bend to run through, but level ground: he comes down on it.
 				Velocity = Flat( Velocity, hit.Normal );
@@ -367,7 +371,7 @@ public sealed partial class ShadowMotion
 		bool ran = Grounded;
 		Grounded = world.Sweep( centre, centre - groundNormal * length, Radius, out var hit );
 		// Over an edge he stands the way the ground beside it does, not leaning like the sphere's side.
-		if ( hit.Rim != Vector3.Zero && (stepping || hit.Normal.Y > EdgeLean) ) hit.Normal = hit.Rim;
+		if ( hit.Rim != Vector3.Zero && (stepping || Rise( hit.Normal ) > EdgeLean) ) hit.Normal = hit.Rim;
 		Grounded = Grounded && CanRunOn( hit, groundNormal );
 		if ( !Grounded ) return false;
 		centre -= groundNormal * MathF.Max( hit.Fraction * length - Skin, -Skin );

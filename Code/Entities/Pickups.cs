@@ -88,14 +88,15 @@ public sealed class BurstGimmick : StageGimmick, IHomingTarget
 		var item = P.Text( "item" );
 		if ( item.StartsWith( "Ring_" ) && int.TryParse( item[5..], out int rings ) ) who.Collect( StageItem.Ring, rings );
 		else if ( item.StartsWith( "Light" ) || item == "" ) who.GameObject.GetComponent<PlayableCharacter>()?.AddChaos( float.MaxValue );
+		bool box = P.Has( "item" );
 		var before = who.Velocity;
-		who.Launch( new StageLaunch
+		// Who runs into a box runs on. It throws up only somebody who comes from the air.
+		if ( !box || !OnFoot( who ) ) who.Launch( new StageLaunch
 		{
 			Velocity = before.WithZ( 0 ).ClampLength( P.Number( "speedMin" ) * M, MathF.Max( P.Number( "speedMax" ), 0.01f ) * M ) + Vector3.Up * P.Number( "upSpeed" ) * M,
 			NoControl = P.Number( "outOfControlTime" ),
 			KeepTime = P.Number( "keepVelocityTime" ),
 		} );
-		bool box = P.Has( "item" );
 		StageSounds.Play( GameObject, box ? "obj_itembox" : "obj_balloon" );
 		Effect( box ? "ef_ob_itembox01_break01" : P.Text( "balloonColor" ) switch
 		{
@@ -106,6 +107,8 @@ public sealed class BurstGimmick : StageGimmick, IHomingTarget
 		backAt = wait >= 0 && (!box || P.Flag( "isRespawn" )) ? Time.Now + wait : float.PositiveInfinity;
 		Fire();
 	}
+
+	static bool OnFoot( IStageActor who ) => who is PlayableCharacter him ? him.Motion is { Grounded: true } : who.GameObject.GetComponent<PlayerController>() is { IsOnGround: true };
 
 	public override void Signal( StageSignal signal ) => Set( signal == StageSignal.On );
 

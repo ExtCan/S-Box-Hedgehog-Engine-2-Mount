@@ -195,14 +195,15 @@ sealed class NpcPrefabLoader( NpcKind kind ) : ResourceLoader<He2Mount>
 		var set = ObjectWorldSet.Read( layers, SxsgTemplates.Get(), ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) );
 		var usual = set.Objects().Where( o => o.Type == kind.Class && o.Parameters is not null ).Select( o => StageParameters.Write( o.Parameters ) )
 			.Where( t => kind.Like is null || ("\n" + t).Contains( "\n" + kind.Like ) ).Select( Alone )
-			.GroupBy( t => t ).OrderByDescending( g => HedgehogEnemy.Sight( new StageParameters( g.Key ), none ).Range > 0 ).ThenByDescending( g => g.Count() ).FirstOrDefault()?.Key;
+			.GroupBy( t => t ).OrderByDescending( g => MathF.Min( HedgehogEnemy.Sight( new StageParameters( g.Key ), none ).Range, Useful ) ).ThenByDescending( g => g.Count() ).FirstOrDefault()?.Key;
 		if ( usual is null ) Log.Warning( $"{kind.Name}: no {kind.Class} with {kind.Like} in {kind.Stage}" );
 		return usual ?? "";
 	}
 
 	static readonly string[] tied = ["moveType=", "destOffset=", "pathName=", "eventDriven=", "eventAttack=", "doesSleep=", "appearType=", "actions[", "isEventDriven=", "isRespawn=", "doesRespawn="];
 
-	// Some only wait for a signal and see nothing: of no use on their own.
+	// Some only wait for a signal and see nothing, or no further than their own nose: of no use on their own.
+	const float Useful = 5;
 	static readonly StageParameters none = new( "" );
 
 	/// <summary>Leaves out ways to walk, signals to wait for and the like: it works on its own.</summary>

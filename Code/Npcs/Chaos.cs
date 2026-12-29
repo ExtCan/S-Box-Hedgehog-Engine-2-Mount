@@ -144,9 +144,25 @@ public sealed class ChaosPillar : ChaosCreature
 		if ( TargetDistance < W( "tentacleParam.attackMaxDistance" ) ) yield return Tentacles( "BS_defense_tentacles_charge_start", "BS_defense_tentacles_charge_loop", "BS_defense_tentacles" );
 	}
 
+	/// <summary>
+	/// The game has nothing but the Chaos Spear against this shield, and not everybody here can throw one. Other weapons wear it
+	/// down: after as much harm as would kill a person it opens as it does for the spear.
+	/// </summary>
+	const float ShieldStrength = 100;
+	float worn;
+	static readonly string[] bouncing = [HomingTags.Homing, HomingTags.Spin, HomingTags.Stomp, HomingTags.Slide, HomingTags.Boost];
+
 	protected override void OnDamaging( IDamageable.DamageEvent e )
 	{
 		if ( Shielded && e.DamageInfo.Tags.Contains( HomingTags.Spear ) ) Shielded = false; // the spear opens it
+		else if ( Shielded && !bouncing.Any( e.DamageInfo.Tags.Contains ) && (worn += e.DamageInfo.Damage) >= ShieldStrength )
+		{
+			worn = 0;
+			e.Cancelled = true;
+			Notice( e.DamageInfo.Attacker );
+			Stun( StunTime );
+			return;
+		}
 		else if ( Shielded && Motion.State == "defense_loop" ) Motion.SetState( "defense_damage", true );
 		base.OnDamaging( e );
 	}
@@ -164,6 +180,8 @@ public sealed class ChaosFly : ChaosCreature
 	{
 		Mover.Flies = true;
 		Hum = "enm_chaos_move";
+		// Its place is that of its middle. Set down on the ground, as the spawn menu does it, it would be half in the earth.
+		if ( !Marker.IsValid() ) yield return Rise( Size.y / 2 / M + 0.4f );
 		while ( true )
 		{
 			if ( !Target.IsValid() ) { Show( "idle_loop" ); yield return Stay( 0.3f ); continue; }
@@ -215,6 +233,10 @@ public sealed class ChaosFlyCell : ChaosCreature
 {
 	protected override string FightChoice => "";
 	protected override string DeadEffect => "ef_en_chaosfly_cell_dead01";
+
+	/// <summary>The files don't say how far a piece sees. Without this it would stand where it landed for ever.</summary>
+	protected override float UsualSight => 20;
+
 	float V( string name ) => P.Number( "commonParam." + name );
 
 	protected override IEnumerator Live()

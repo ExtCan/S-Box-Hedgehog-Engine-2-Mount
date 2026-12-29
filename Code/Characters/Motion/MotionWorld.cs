@@ -82,6 +82,8 @@ public interface IMotionWorld
 	IMotionPath Rail( Vector3 position, float reach, out float distance );
 	/// <summary>Everything that can be aimed for within reach. Adds to the list.</summary>
 	void Targets( Vector3 position, float reach, List<MotionTarget> targets );
+	/// <summary>Which way is up at a place. In parts of a stage walls or ceilings are the floor, and things fall towards them.</summary>
+	Vector3 Up( Vector3 position ) => Vector3.UnitY;
 	/// <summary>Whether something solid stands between a place and a target. The target's own body doesn't, where it is known.</summary>
 	bool Hides( Vector3 from, in MotionTarget target )
 	{

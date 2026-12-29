@@ -69,7 +69,7 @@ public sealed partial class ShadowMotion
 			if ( wish != Vector3.Zero ) heading = Vector3.Normalize( wish );
 			var level = Flat( Velocity, WorldUp );
 			airSpeed = MathF.Max( level.Length(), rules.AirBoost.StartHSpeed );
-			Velocity = heading * airSpeed + WorldUp * MathF.Max( Velocity.Y, rules.AirBoost.StartVSpeed );
+			Velocity = heading * airSpeed + WorldUp * MathF.Max( Rise( Velocity ), rules.AirBoost.StartVSpeed );
 			airPhase = 0;
 			Boosting = boostFromAir = true;
 			boostTime = boostSlow = 0;
@@ -96,7 +96,7 @@ public sealed partial class ShadowMotion
 			: (rules.Jump.Force, rules.Jump.AddForce, rules.Jump.AddForceTime);
 
 		if ( grounded ) LeaveGround( groundVelocity );
-		if ( Velocity.Y < 0 && !grounded ) Velocity = Flat( Velocity, WorldUp );
+		if ( Rise( Velocity ) < 0 && !grounded ) Velocity = Flat( Velocity, WorldUp );
 		// Only what goes along the new way is kept: a slope adds nothing to the height.
 		Velocity = Flat( Velocity, jumpAxis ) + jumpAxis * jumpForce;
 		LimitRise();
@@ -106,13 +106,13 @@ public sealed partial class ShadowMotion
 
 	void LimitRise()
 	{
-		if ( Velocity.Y > rules.AirRun.LimitUpSpeed ) Velocity = new( Velocity.X, rules.AirRun.LimitUpSpeed, Velocity.Z );
+		if ( Rise( Velocity ) > rules.AirRun.LimitUpSpeed ) Velocity = Flat( Velocity, WorldUp ) + WorldUp * rules.AirRun.LimitUpSpeed;
 	}
 
 	void Pull( float gravity, float dt )
 	{
 		Velocity -= WorldUp * gravity * dt;
-		if ( Velocity.Y < -rules.Speed.MaxFallSpeed ) Velocity = new( Velocity.X, -rules.Speed.MaxFallSpeed, Velocity.Z );
+		if ( Rise( Velocity ) < -rules.Speed.MaxFallSpeed ) Velocity = Flat( Velocity, WorldUp ) + WorldUp * -rules.Speed.MaxFallSpeed;
 	}
 
 	void StepJump( float dt )
@@ -134,7 +134,7 @@ public sealed partial class ShadowMotion
 			Tell( MotionEventKind.Action, "JUMP_BALL" );
 		}
 		if ( MoveInAir( dt, UpTurnJump ) ) BackToGround( "LANDING" );
-		else if ( !TouchWallOrRail() && Velocity.Y <= rules.Fall.ThresholdVertSpeed ) Enter( MoveState.Fall, "FALL" );
+		else if ( !TouchWallOrRail() && Rise( Velocity ) <= rules.Fall.ThresholdVertSpeed ) Enter( MoveState.Fall, "FALL" );
 	}
 
 	/// <summary>Steering in a jump.</summary>
@@ -175,7 +175,7 @@ public sealed partial class ShadowMotion
 			// A boost keeps the ordinary speed of a jump by itself.
 			level = way * MathF.Max( v - brake * dt, Boosting ? MathF.Min( air.Speed, v ) : 0 );
 		}
-		Velocity = level + WorldUp * Velocity.Y;
+		Velocity = level + WorldUp * Rise( Velocity );
 	}
 
 	void StepFall( float dt )
@@ -216,7 +216,7 @@ public sealed partial class ShadowMotion
 			way = SidePath is not null ? to : Turn( way, to, fall.RotationForce * ToRadians * dt, WorldUp );
 			heading = SidePath is not null ? to : Turn( heading, to, fall.RotationForce * ToRadians * dt, WorldUp );
 		}
-		Velocity = way * MathF.Min( v, rules.Speed.MaxSpeedOver ) + WorldUp * Velocity.Y;
+		Velocity = way * MathF.Min( v, rules.Speed.MaxSpeedOver ) + WorldUp * Rise( Velocity );
 	}
 
 	void StepWallLeave( float dt )
@@ -240,7 +240,7 @@ public sealed partial class ShadowMotion
 			if ( airPhase == 1 && airSpeed <= air.MinHSpeed ) (airPhase, dropped) = (2, StateTime);
 			Pull( AirGravity * air.GravityRate, dt );
 		}
-		Velocity = heading * airSpeed + WorldUp * Velocity.Y;
+		Velocity = heading * airSpeed + WorldUp * Rise( Velocity );
 		if ( MoveInAir( dt ) )
 		{
 			BackToGround( "LANDING" );
@@ -259,7 +259,7 @@ public sealed partial class ShadowMotion
 			if ( AirMoves( true ) ) return;
 			// Estimated: only the time of this brake is in the data. It leads to the speed a fall allows.
 			float v = Flat( Velocity, WorldUp ).Length(), top = rules.Speed.MaxAirSpeed;
-			if ( v > top ) Velocity = heading * MathF.Max( v - (dash.Speed - top) / dash.BrakeTime * dt, top ) + WorldUp * Velocity.Y;
+			if ( v > top ) Velocity = heading * MathF.Max( v - (dash.Speed - top) / dash.BrakeTime * dt, top ) + WorldUp * Rise( Velocity );
 			Pull( AirGravity, dt );
 		}
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
@@ -394,7 +394,7 @@ public sealed partial class ShadowMotion
 		float along = Vector3.Dot( level, to ), target = rule.MaxParallelSpeed * wish.Length();
 		var aside = level - to * along;
 		along = Approach( along, target, (along < target ? rule.ParallelAccel : rule.ParallelBrake) * dt );
-		Velocity = to * along + aside * MathF.Exp( -rule.HorzDamper * dt ) + WorldUp * Velocity.Y;
+		Velocity = to * along + aside * MathF.Exp( -rule.HorzDamper * dt ) + WorldUp * Rise( Velocity );
 		heading = Turn( heading, to, rule.TurnSpeed * ToRadians * dt, WorldUp );
 	}
 
@@ -402,7 +402,7 @@ public sealed partial class ShadowMotion
 	{
 		var stomp = rules.Stomp;
 		stompAccel = MathF.Min( stompAccel + stomp.Jerk * dt, stomp.MaxAccele );
-		Velocity = -WorldUp * MathF.Min( -Velocity.Y + stompAccel * dt, stomp.MaxFallSpeed );
+		Velocity = -WorldUp * MathF.Min( -Rise( Velocity ) + stompAccel * dt, stomp.MaxFallSpeed );
 		if ( !MoveInAir( dt ) ) return;
 		Velocity = Vector3.Zero;
 		if ( !Upright )
@@ -440,7 +440,7 @@ public sealed partial class ShadowMotion
 			Enter( MoveState.Slip, "RUN_SLIP", "sd_sliding" );
 			return true;
 		}
-		if ( !touchedWall || (wall.Flags & GroundFlags.WallJump) == 0 || MathF.Abs( wall.Normal.Y ) > 0.5f ) return false;
+		if ( !touchedWall || (wall.Flags & GroundFlags.WallJump) == 0 || MathF.Abs( Rise( wall.Normal ) ) > 0.5f ) return false;
 		wallNormal = Unit( Flat( wall.Normal, WorldUp ), wall.Normal );
 		heading = -wallNormal;
 		Velocity = Vector3.Zero;
@@ -458,7 +458,7 @@ public sealed partial class ShadowMotion
 			KickOff();
 			return;
 		}
-		if ( StateTime >= rule.StopTime ) Velocity = -WorldUp * MathF.Min( -Velocity.Y + rule.GravitySize * dt, rule.MaxDownSpeed );
+		if ( StateTime >= rule.StopTime ) Velocity = -WorldUp * MathF.Min( -Rise( Velocity ) + rule.GravitySize * dt, rule.MaxDownSpeed );
 		if ( MoveInAir( dt ) )
 		{
 			BackToGround( "LANDING" );
@@ -510,7 +510,7 @@ public sealed partial class ShadowMotion
 	/// <summary>Running into a wall made for it: the speed he had goes on up the wall.</summary>
 	void TryWallRun( Vector3 before )
 	{
-		if ( (wall.Flags & GroundFlags.Parkour) == 0 || StateTime < rules.WallRun.StartTime || MathF.Abs( wall.Normal.Y ) > 0.5f ) return;
+		if ( (wall.Flags & GroundFlags.Parkour) == 0 || StateTime < rules.WallRun.StartTime || MathF.Abs( Rise( wall.Normal ) ) > 0.5f ) return;
 		float into = -Vector3.Dot( before, wall.Normal );
 		if ( into < rules.WallRun.MinAccessSpeed || before.Length() < rules.WallRun.MinAccessSpeed ) return;
 		var above = Unit( Flat( WorldUp, wall.Normal ), WorldUp );
@@ -566,7 +566,7 @@ public sealed partial class ShadowMotion
 			return;
 		}
 		TurnUp( wallNormal, UpTurn * 2 * dt );
-		if ( world.Sweep( centre, centre - wallNormal * (Skin + SnapDown), Radius, out var hit ) && MathF.Abs( hit.Normal.Y ) < 0.5f )
+		if ( world.Sweep( centre, centre - wallNormal * (Skin + SnapDown), Radius, out var hit ) && MathF.Abs( Rise( hit.Normal ) ) < 0.5f )
 		{
 			centre -= wallNormal * MathF.Max( hit.Fraction * (Skin + SnapDown) - Skin, 0 );
 			Velocity = Carry( before, wallNormal, hit.Normal );
@@ -576,7 +576,7 @@ public sealed partial class ShadowMotion
 		}
 		// Past the edge of the wall: over the top, or off its side.
 		heading = Unit( Flat( before, WorldUp ), Unit( Flat( -wallNormal, WorldUp ), Vector3.UnitZ ) );
-		if ( before.Y > 0 ) Velocity = before + Unit( Flat( -wallNormal, WorldUp ), Vector3.Zero ) * rules.Jog.StartSpeed;
+		if ( Rise( before ) > 0 ) Velocity = before + Unit( Flat( -wallNormal, WorldUp ), Vector3.Zero ) * rules.Jog.StartSpeed;
 		Enter( MoveState.Fall, "FALL" );
 	}
 }

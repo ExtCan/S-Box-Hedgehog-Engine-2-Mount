@@ -153,6 +153,19 @@ public sealed partial class PlayableCharacter : IStageActor
 	/// <summary>Seconds he lies there before it goes on. Ours: the game leaves that to its menus.</summary>
 	const float DeadTime = 2;
 
+	/// <summary>Seconds he has been falling.</summary>
+	float falling;
+
+	/// <summary>Whether he has fallen for longer than the stage allows: some have hardly anything deadly below them.</summary>
+	bool FallsTooLong( StageInfo stage, Vector3 from, Vector3 to )
+	{
+		bool held = motion.Grounded || State is MoveState.Grind or MoveState.RailHop or MoveState.Ride or MoveState.Launched or MoveState.WallRun or MoveState.WallCling;
+		float rise = Vector3.Dot( to - from, MotionSpace.Direction( motion.WorldUp ) );
+		if ( held || rise > 0 ) falling = 0;
+		else if ( rise < 0 ) falling += Time.Delta;
+		return stage.DeathFallTime > 0 && falling > stage.DeathFallTime;
+	}
+
 	/// <summary>Places of a stage that are deadly or hurt, and the end of him.</summary>
 	void Suffer( Vector3 from, Vector3 to )
 	{
@@ -164,8 +177,8 @@ public sealed partial class PlayableCharacter : IStageActor
 			else Leave();
 			return;
 		}
-		if ( StageInfo.Of( Scene ) is null ) return;
-		if ( StageVolume.Hit( Scene, from, to, 0.3f * He2Space.Scale, StageVolumeKind.Death, out bool fell ).IsValid() || fell ) Return();
+		if ( StageInfo.Of( Scene ) is not { } stage ) return;
+		if ( StageVolume.Hit( Scene, from, to, 0.3f * He2Space.Scale, StageVolumeKind.Death, out bool fell ).IsValid() || fell || FallsTooLong( stage, from, to ) ) Return();
 		else if ( !motion.Safe && StageVolume.Hit( Scene, from, to, 0.5f * He2Space.Scale, StageVolumeKind.Damage, out _ ).IsValid() ) HurtHere( to );
 	}
 
@@ -174,7 +187,7 @@ public sealed partial class PlayableCharacter : IStageActor
 	{
 		if ( motion is null ) return;
 		// What held him there is behind him now.
-		(runway, bend, banned) = (null, null, MotionButtons.None);
+		(runway, bend, banned, falling) = (null, null, MotionButtons.None, 0);
 		motion.Respawn();
 		Show();
 		Put( MotionSpace.Units( motion.Position ), Up );

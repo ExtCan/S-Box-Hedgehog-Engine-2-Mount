@@ -69,7 +69,7 @@ public sealed partial class ShadowMotion
 
 	bool CatchRail()
 	{
-		if ( railRest > 0 || Velocity.Y > 0 ) return false;
+		if ( railRest > 0 || Rise( Velocity ) > 0 ) return false;
 		var path = world.Rail( Position, RailReach, out float distance );
 		if ( path is null || !path.Closed && (distance <= 0 || distance >= path.Length) ) return false;
 		float along = Vector3.Dot( Velocity, path.At( distance ).Forward );
@@ -132,7 +132,7 @@ public sealed partial class ShadowMotion
 		StartBoost();
 		float v = railSpeed;
 		if ( Boosting && v < rule.BoostSpeed ) v = MathF.Min( v + rule.AcceleForce * dt, rule.BoostSpeed );
-		float pull = -heading.Y * rule.GravityForce * dt;
+		float pull = -Rise( heading ) * rule.GravityForce * dt;
 		if ( pull <= 0 ) v = MathF.Max( v + pull, rule.Speed );
 		else if ( v < rule.MaxSpeed ) v = MathF.Min( v + pull, rule.MaxSpeed );
 		var stick = Flat( input.Stick, WorldUp );
@@ -223,7 +223,7 @@ public sealed partial class ShadowMotion
 		Boosting = false;
 		RefreshAir();
 		railRest = MathF.Max( railRest, launch.NoControl );
-		Enter( MoveState.Launched, level.Length() > MathF.Abs( Velocity.Y ) ? "DASHRING" : "SPRING_JUMP" );
+		Enter( MoveState.Launched, level.Length() > MathF.Abs( Rise( Velocity ) ) ? "DASHRING" : "SPRING_JUMP" );
 	}
 
 	float keepDistance, keepTime;
@@ -249,6 +249,6 @@ public sealed partial class ShadowMotion
 		else FallRun( dt );
 		Pull( AirGravity, dt );
 		if ( MoveInAir( dt ) ) BackToGround( "LANDING" );
-		else if ( !TouchWallOrRail() && Control && Velocity.Y < 0 ) Enter( MoveState.Fall, "FALL" );
+		else if ( !TouchWallOrRail() && Control && Rise( Velocity ) < 0 ) Enter( MoveState.Fall, "FALL" );
 	}
 }

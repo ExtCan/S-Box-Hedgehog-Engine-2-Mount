@@ -9,7 +9,7 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 {
 	string mode = ShadowRules.Forward;
 	string side;
-	StagePath sidePath;
+	IMotionPath sideLine;
 	float gaining, lastSpeed;
 
 	/// <summary>Which way the picture looked last; the stick is meant that way.</summary>
@@ -89,17 +89,18 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 	{
 		bool steering = stick.LengthSquared >= 0.0025f;
 		if ( !steering && !runway.IsValid() ) return default;
-		var ground = MotionSpace.Direction( motion.Grounded ? motion.GroundNormal : System.Numerics.Vector3.UnitY );
-		var ahead = seen.Forward - ground * Vector3.Dot( seen.Forward, ground );
-		// Looking straight down on him: up in the picture is ahead.
-		if ( ahead.Length < 0.1f ) ahead = seen.Up - ground * Vector3.Dot( seen.Up, ground );
+		var ground = MotionSpace.Direction( motion.Grounded ? motion.GroundNormal : motion.WorldUp );
+		float into = Vector3.Dot( seen.Forward, ground );
+		var ahead = seen.Forward - ground * into;
+		// Looking down on him, or at a wall he stands on: up in the picture is ahead.
+		if ( into < -0.7f || ahead.Length < 0.1f ) ahead = seen.Up - ground * Vector3.Dot( seen.Up, ground );
 		ahead = ahead.Normal;
 		var way = steering ? (ahead * stick.x + Vector3.Cross( ground, ahead ) * stick.y).Normal : default;
 		(way, float push) = Steered( way, steering ? MathF.Min( stick.Length, 1 ) : 0 );
 		way -= ground * Vector3.Dot( way, ground );
 		// The movement wants it as if he stood upright, and turns it onto his ground itself.
-		var level = MotionMath.Carry( MotionSpace.Axes( way.Normal ), MotionSpace.Axes( ground ), System.Numerics.Vector3.UnitY );
-		return MotionMath.Unit( MotionMath.Flat( level, System.Numerics.Vector3.UnitY ), default ) * push;
+		var level = MotionMath.Carry( MotionSpace.Axes( way.Normal ), MotionSpace.Axes( ground ), motion.WorldUp );
+		return MotionMath.Unit( MotionMath.Flat( level, motion.WorldUp ), default ) * push;
 	}
 
 	// ---------------------------------------------------------------- forward, side view, boss, White Space
@@ -120,6 +121,7 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 		}
 		var (a, b) = (MotionSpace.Metres( from ), MotionSpace.Metres( to ));
 		string line = null, next = home;
+		StageObject box = null;
 		if ( home == ShadowRules.Forward )
 		{
 			int best = int.MinValue;
@@ -128,7 +130,7 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 				if ( !place.IsValid() || place.Values.Is( "state", "OFF" ) || !shape.Touches( a, b ) ) continue;
 				int weight = place.Values.Whole( "priority" );
 				if ( weight <= best ) continue;
-				(best, next) = (weight, place.Values.Flag( "isSideview" ) ? ShadowRules.Side : ShadowRules.Forward);
+				(best, box, next) = (weight, place, place.Values.Flag( "isSideview" ) ? ShadowRules.Side : ShadowRules.Forward);
 				line = place.Values.Text( "pathName" );
 			}
 			if ( next == ShadowRules.Side )
@@ -141,11 +143,12 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 			KeepLine();
 			return;
 		}
-		var path = string.IsNullOrEmpty( line ) ? null : StagePath.Find( Scene, line );
+		// A box that names no path is laid along the way through it, so its own middle is the line.
+		IMotionPath along = next != ShadowRules.Side ? null : line == "" ? new BoxLine( box ) : world.Line( StagePath.Find( Scene, line ) );
 		// A side view without its line would let him wander off.
-		if ( next == ShadowRules.Side && !path.IsValid() ) (next, line) = (ShadowRules.Forward, null);
+		if ( next == ShadowRules.Side && along is null ) (next, line) = (ShadowRules.Forward, null);
 		if ( next != mode && Read( Host, next ) is { } rules ) motion.Rules = rules;
-		(mode, side, sidePath) = (next, line, path);
+		(mode, side, sideLine) = (next, line, along);
 		KeepLine();
 	}
 
@@ -153,7 +156,7 @@ public sealed partial class PlayableCharacter : ICameraCharacter, ICameraModifie
 	void KeepLine()
 	{
 		motion.Led = runway.IsValid();
-		motion.SidePath = world.Line( mode == ShadowRules.Side && runway.IsValid() ? runway : sidePath );
+		motion.SidePath = mode == ShadowRules.Side && runway.IsValid() ? world.Line( runway ) : sideLine;
 	}
 
 	string HomeMode()

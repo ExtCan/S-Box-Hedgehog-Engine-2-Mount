@@ -45,6 +45,9 @@ sealed class PlayerWorld( PlayableCharacter owner ) : IMotionWorld
 		return true;
 	}
 
+	public N.Vector3 Up( N.Vector3 position ) =>
+		GravityField.At( owner.Scene, MotionSpace.Units( position ) ) is { } field ? MotionSpace.Axes( field.WorldRotation.Up ) : N.Vector3.UnitY;
+
 	/// <summary>The first thing on the way that stops him.</summary>
 	SceneTraceResult Run( SceneTrace trace )
 	{
@@ -230,6 +233,17 @@ sealed class PlayerWorld( PlayableCharacter owner ) : IMotionWorld
 		if ( thing.GameObject.Root == owner.GameObject.Root || thing.GetComponent<StageDebris>().IsValid() ) return false;
 		return thing is not Prop prop || prop.Health > 0;
 	}
+}
+
+/// <summary>The line through the middle of a box of the stage, along its depth. It goes on beyond the box.</summary>
+sealed class BoxLine( StageObject box ) : IMotionPath
+{
+	readonly N.Vector3 middle = MotionSpace.Metres( box.WorldPosition ), way = MotionSpace.Axes( box.WorldRotation.Forward ), up = MotionSpace.Axes( box.WorldRotation.Up );
+
+	public float Length => float.MaxValue;
+	public bool Closed => false;
+	public PathPlace At( float distance ) => new( middle + way * distance, way, up );
+	public float Nearest( N.Vector3 position ) => N.Vector3.Dot( position - middle, way );
 }
 
 /// <summary>A path of the stage in the game's axes and metres.</summary>

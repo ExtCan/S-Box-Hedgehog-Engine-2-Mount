@@ -330,7 +330,7 @@ public sealed partial class ShadowMotion
 			Enter( MoveState.Squat, "SQUAT" );
 			return;
 		}
-		bool downhill = heading.Y < 0 && Vector3.Dot( groundNormal, WorldUp ) <= MathF.Cos( rules.Spin.StartSlopeAngle * ToRadians );
+		bool downhill = Rise( heading ) < 0 && Vector3.Dot( groundNormal, WorldUp ) <= MathF.Cos( rules.Spin.StartSlopeAngle * ToRadians );
 		if ( downhill && speed >= rules.Spin.StartSpeed )
 		{
 			Enter( MoveState.Spin, "JUMP_BALL", "sd_spin" );
@@ -381,9 +381,9 @@ public sealed partial class ShadowMotion
 			float turn = slide.BaseRotateForce * MathF.Min( slide.BaseRotateForceSpeed / MathF.Max( speed, 0.01f ), 1 ) * MathF.Max( ahead * slide.FrontRotateRatio, 1 - ahead );
 			TurnHeading( wish, MathF.Min( turn, slide.MaxRotateForce ), dt );
 		}
-		bool downhill = heading.Y < 0 && Vector3.Dot( groundNormal, WorldUp ) < MathF.Cos( slide.MovableMaxSlope * ToRadians );
+		bool downhill = Rise( heading ) < 0 && Vector3.Dot( groundNormal, WorldUp ) < MathF.Cos( slide.MovableMaxSlope * ToRadians );
 		// The slope pulls both ways. The brake grows from the start, but is only felt after a moment.
-		speed -= heading.Y * slide.GravitySize * dt;
+		speed -= Rise( heading ) * slide.GravitySize * dt;
 		slideBrake = downhill ? 0 : MathF.Min( slideBrake + (Held( MotionButtons.Stomp ) ? slide.DeceleJerkContinue : slide.DeceleJerk) * dt, slide.DeceleForceMax );
 		if ( StateTime > slide.MinContinueTime ) speed -= slideBrake * dt;
 		Velocity = heading * Math.Clamp( speed, 0, rules.Speed.MaxSpeedOver );
